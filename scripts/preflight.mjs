@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pair } from './helper.mjs'
@@ -50,6 +50,9 @@ try {
   const packInfo = pack(out)
   assert.equal(packInfo.file, engine)
   assert.equal(hash(join(out, engine)), packInfo.sha256)
+  const gzipHeader = readFileSync(join(out, engine)).subarray(0, 10)
+  assert.equal(gzipHeader.readUInt32LE(4), 0, 'gzip timestamp must be fixed')
+  assert.equal(gzipHeader[9], 255, 'gzip header must be platform neutral')
   const second = pack(join(work, 'second-build'))
   assert.deepEqual(packInfo, second, 'non-reproducible package')
   const emitted = node([join(helper, source, 'scripts/create-skill-archive.mjs'), '--output', join(out, archive)]).trim()
@@ -63,6 +66,10 @@ try {
   denied(['--archive', community], 'INSTALL_SHA256_MISSING')
   denied(['--archive', community, '--sha256', '0'.repeat(64)], 'INSTALL_ARCHIVE_DIGEST_MISMATCH')
   denied(['--archive', join(out, engine)], 'OFFICIAL_SIGNATURE_INVALID')
+  const signed = join(work, 'signed.tar.gz')
+  copyFileSync(join(out, engine), signed)
+  writeFileSync(signed + '.sig.json', '{}')
+  denied(['--archive', signed + '.sig.json', '--sha256', packInfo.sha256], 'OFFICIAL_SIGNATURE_INVALID')
   assert(!existsSync(join(device, 'engine/current')))
   const local = ['--archive', community, '--sha256', packInfo.sha256]
   const cli = join(device, 'engine/einzbern.mjs')
@@ -79,6 +86,12 @@ try {
     assert(!existsSync(join(home, '.local/share/emx/events.sqlite')))
   }
   checkInstall()
+  const serviceDir = join(home, '.local/share/emx')
+  mkdirSync(serviceDir, { recursive: true })
+  writeFileSync(join(serviceDir, 'active.json'), '{}', { flag: 'wx' })
+  denied(local, 'EXPERIMENTAL_SERVICE_ACTIVE')
+  assert.equal(run([cli, 'engine-list']).current.version, version)
+  renameSync(join(serviceDir, 'active.json'), join(work, 'service-marker'))
   // Install the pinned, freshly built base on the disposable device. Then
   // switch through Experimental and check the official engine rollback.
   const upstream = JSON.parse(node(['.baselines/einzbern/scripts/pack-release.mjs', '--out', join(work, 'stable')]))

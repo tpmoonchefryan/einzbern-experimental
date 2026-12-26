@@ -1,5 +1,7 @@
 {
   "version": "5.11.1",
+  "buildDigest": "c3d19b3f4df4b16aa896a35239a3312cdcf4c18d6f2c42e0e7929dceb06d6408",
+  "installTreeDigest": "6d72d09ad22fcb5742938cf0f9db502d2bc17f388137f02c04010e8872526b9d",
   "repositories": [
     {
       "name": "einzbern",

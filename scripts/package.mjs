@@ -60,6 +60,10 @@ function peerCompatibility(source, bundled) {
 
 // Rebuild the pinned public baseline. Never package an installed device tree.
 if (existsSync(dest)) throw Error('refuse to replace a release')
+const upstream = JSON.parse(readFileSync(join(base, 'upstream.json')))
+if ((await computeInstallTreeDigest(join(base, core))).sha256 !== upstream.buildDigest) {
+  throw Error('compiled baseline differs from the pinned clean build')
+}
 const scratch = mkdtempDisposableSync(join(tmpdir(), 'emx-upstream-'))
 try {
   const result = JSON.parse(execFileSync(process.execPath,
@@ -73,7 +77,8 @@ try {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, file.bytes, { flag: 'wx', mode: file.mode })
   }
-  if ((await computeInstallTreeDigest(dest)).sha256 !== result.installTreeDigest) throw Error('baseline digest')
+  if ((await computeInstallTreeDigest(dest)).sha256 !== result.installTreeDigest ||
+      result.installTreeDigest !== upstream.installTreeDigest) throw Error('baseline digest')
 } finally {
   scratch.remove()
 }

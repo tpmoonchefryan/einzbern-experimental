@@ -38,7 +38,12 @@ function archive(top, files) {
     wanted.delete(entry.path)
   }
   assert.equal(wanted.size, 0)
-  return gzipSync(bytes, { level: 9 })
+  // Match the upstream writer's RFC 1952 header on Darwin and Linux.
+  const compressed = gzipSync(bytes, { level: 9 })
+  assert.equal(compressed.readUInt16BE(0), 0x1f8b)
+  compressed.fill(0, 4, 8)
+  compressed[9] = 0xff
+  return compressed
 }
 
 export function pack(out) {

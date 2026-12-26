@@ -24,7 +24,7 @@ npm test
 ./emx demo
 ```
 
-**English** · This is the experimental channel for Einzbern, paired with the generated Mana Orchestrate Experimental Skill. Source builds support rule-based replay. Resident inference needs a separate model bundle. Experimental telemetry is off by default. See the [Skill installation guide](skill/mana-orchestrate-experimental/references/install.md) before changing an active device.
+**English** · This is the experimental channel for Einzbern, paired with the generated Mana Orchestrate Experimental Skill. Source builds support rule-based replay. Resident inference needs a separate model bundle. Experimental telemetry is off by default. See the [Skill installation guide](https://github.com/tpmoonchefryan/mana-orchestrate-experimental/blob/main/skill/mana-orchestrate-experimental/references/install.md) before changing an active device.
 
 ## 埋点默认关闭
 

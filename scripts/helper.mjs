@@ -36,6 +36,9 @@ function inputs() {
     }
   }
   const text = output.get(skill + 'SKILL.md').toString()
+  assert.deepEqual(contents(join(root, skill)).sort(),
+    [...output.keys()].filter(file => file.startsWith(skill)).map(file => file.slice(skill.length)).sort(),
+    'refuse to archive untracked Skill files')
   assert(text.startsWith('---\nname: ' + id + '\n') && text.includes(pkg.version))
   assert(!text.includes('../'), 'Skill references a parent directory')
   assert(output.has(skill + 'references/install.md'))

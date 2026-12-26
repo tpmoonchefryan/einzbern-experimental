@@ -30,6 +30,8 @@ EMX_RUN="$VERIFIED_MODEL_DIRECTORY" node "$runtime/scripts/models.mjs"
 
 若该环境已存在，请先核验并复用。执行 `node "$runtime/scripts/service.mjs" attach` 会注册当前用户的登录启动项并检查受支持的宿主。服务使用私有 Unix socket。在安装 OpenCode 插件或调整 DSH 超时之前，先核对用户选择。DSH 默认检查 web，其他已选配置可以通过 `EMX_DSH_PROFILES` 传入逗号分隔的配置名。不会覆盖已有用户设置。
 
+开发者如需复核真实宿主，可在本地指定 `EMX_TEST_QUERY`、`EMX_TEST_WORK` 和 `EMX_TEST_SUCCESSOR`，分别传入注册项目中的测试查询、工单引用和有效后继引用，再从该项目运行源码仓的 `eval/hosts-installed.mjs`。该脚本需要对应宿主已安装，不会自动安装宿主。只需测量热查询时可用 `eval/hot.mjs`。请勿将真实值写入源码。
+
 ```sh
 node "$engine" emx-status
 node "$engine" emx-telemetry status
