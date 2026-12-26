@@ -26,9 +26,10 @@ if (process.platform === 'linux') {
 }
 const released = installedModels(home)
 if (!released) throw new ReplayError('verified_model_required')
-const createModel = () => new Resident(released.run, { python: released.python,
+const createModel = readPolicy => new Resident(released.run, { python: released.python, readPolicy,
   selected: released.selected, cache: join(directory, 'index.sqlite'), timeoutMs: 1800000 })
-const reader = createModel()
+// Startup choice only. Socket requests cannot change the policy or the W/T paths.
+const reader = createModel(process.env.EMX_RECALL_POLICY)
 let writer
 let writing = 0
 let release
@@ -121,7 +122,7 @@ async function handle(req) {
   const current = recorder()
   if (req.slot === 'status') return { response: {
     enabled: enabled(), pid: process.pid, uptime: Math.round(process.uptime()), telemetry: Boolean(current),
-    ready, serviceReady: ready, modelVersion: released.selected.version, writer: Boolean(writer),
+    ready, serviceReady: ready, readPolicy: reader.readPolicy, modelVersion: released.selected.version, writer: Boolean(writer),
     ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
       head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid(),
@@ -186,6 +187,7 @@ async function handle(req) {
   requireValue(enabled() && gen.valid(), 'snapshot_changed')
   const trace = output.trace
   const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
+    policy: trace.applied_mode, selection: trace.model.selection,
     inference_ms: trace.model.elapsed_ms, count: trace.model.indexed, model: trace.model.bundle_id }
   return { epoch: req.epoch, response: output.response, diagnostic, sent(bytes) {
     if (!current || current !== recorder()) return

@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { prepare } from '../engine/generation.mjs'
+import { candidateHits, deliver } from '../engine/delivery.mjs'
+import { assist, focusedLookup } from '../policies/focus.mjs'
+import { decide } from '../policies/resident.mjs'
+import { Resident } from '../runtime/resident.mjs'
+import { diagnose } from '../traces/diagnose.mjs'
+import { handoff, simulate, verifyHandoff } from '../eval/colab-case.mjs'
+
+const item = (key, title, extras) => ({
+  kind: 'card', status: 'valid', ref: 'knowledge:' + key, key, title, text: title, revision: '1', ...extras,
+})
+const auth = item('KB-TRANSFER', handoff.title)
+const fillers = [item('LAW', 'Approval rules'), item('NOTES', 'Session notes'), item('LAB', 'Lab results')]
+const pool = [...fillers, auth]
+const generation = (items = pool, valid = () => true) => prepare({
+  pool: items, workspaceId: 'workspace:demo', projectId: 'project:lab',
+  header: { perPromptBytes: 1600, headEventHash: 'h' },
+}, valid)
+const runtime = (readPolicy, abstain = false) => ({
+  readPolicy,
+  projected: async (slot, scope, available, query, at, traceId, skip) => ({
+    ranked: available.filter(c => !skip.includes(c.ref)).map((c, i) => ({ ref: c.ref, score: 10 - i })),
+    abstain, reason_code: abstain ? 'ABSTAIN' : 'RANKED',
+  }),
+})
+const request = { query: handoff.query, slot: 'R', limit: 3, at: '2026-01-01T00:00:00Z' }
+
+test('browser handoff retrieves a reference, requires a separate read and checks the global auth option', async () => {
+  const gen = generation()
+  const old = await decide(gen, runtime('lora'), request)
+  const next = await decide(gen, runtime('assisted'), request)
+  assert(!old.result.refs.includes(auth.ref))
+  assert.deepEqual(next.result.refs, [fillers[0].ref, fillers[1].ref, auth.ref])
+  assert.equal(next.trace.model.selection, 'tool')
+  const hint = next.response.context.at(-1)
+  assert(!hint.includes('--auth'))
+  assert.equal(verifyHandoff(hint, handoff.check, simulate), 'missing_constraint')
+  assert.equal(verifyHandoff(handoff.body, [['colab', 'usage'], ['colab', 'sessions']], simulate), 'invalid_command')
+  assert.equal(verifyHandoff(handoff.body, handoff.check, simulate), 'preflight_verified')
+  assert.equal(verifyHandoff(handoff.body, handoff.check, argv => ({ ...simulate(argv), interactive: true })), 'preflight_failed')
+  assert.equal(verifyHandoff(handoff.body, handoff.check, () => ({ exitCode: 0, visible: 0 })), 'usage_unverified')
+  assert.equal(verifyHandoff(handoff.body, handoff.check, () => ({ exitCode: 0, usageReadable: true })), 'sessions_unverified')
+})
+
+test('a mixed task may use one tool pair with an intervening phrase, without constants for a product', () => {
+  const card = item('S', 'Delta Console automatic mapping')
+  const options = [card, item('X', 'Other name')]
+  assert.equal(focusedLookup(options, '环境切换时验证 DELTA 的本地 Console，交接前做哪些检查？').ref, card.ref)
+  assert.equal(focusedLookup(options, 'Delta with a very long unrelated task followed by Console'), null)
+  assert.equal(focusedLookup(options, 'Delta'), null)
+  assert.equal(focusedLookup(options, 'Console Delta'), null)
+  assert.equal(focusedLookup(options, 'Delta Console automatic mapping').reason, 'title')
+  assert.equal(focusedLookup([...options, item('Y', 'Delta Console guide')], 'Delta Console'), null)
+  assert.equal(focusedLookup([...options, auth], 'Delta Console and Colab CLI'), null)
+  assert.equal(focusedLookup([item('X', card.title, { status: 'obsolete' })], card.title), null)
+  assert.equal(focusedLookup([item('X', card.title, { status: 'withdrawn' })], 'Delta Console'), null)
+  assert.equal(focusedLookup([item('X', card.title, { kind: 'minutes' })], 'Delta Console'), null)
+  assert.equal(focusedLookup([...options, item('X', card.title)], card.title), null)
+  assert.deepEqual(assist(options, card.title, ['alpha'], () => false).chosen, ['alpha'])
+})
+
+test('exact titles may prioritize one available record, never overrule a pin or abstention', async () => {
+  const gen = generation()
+  const single = { ...request, query: handoff.title, limit: 1 }
+  const chosen = await decide(gen, runtime('assisted'), single)
+  assert.deepEqual(chosen.result.refs, [auth.ref])
+  const weak = await decide(gen, runtime('assisted', true), single)
+  assert.deepEqual(weak.result.refs, [])
+  const pinned = await decide(gen, runtime('assisted'), { ...single, query: 'LAW. ' + handoff.query })
+  assert.deepEqual(pinned.result.refs, [fillers[0].ref])
+  const w = await decide(gen, runtime('assisted'), { ...request, slot: 'W', kind: 'card' })
+  assert.equal(w.trace.applied_mode, 'lora')
+  assert(!w.response.suggestions.includes(auth.ref))
+  let checks = 0
+  await assert.rejects(decide(generation(pool, () => ++checks === 1), runtime('assisted'), request), /snapshot_changed/)
+})
+
+test('linked successors take priority when the last optional result exceeds the count limit', () => {
+  const hits = candidateHits(pool)
+  const selected = fillers.map(c => c.ref)
+  const hard = { pins: [], links: new Map([[selected[0], [auth.ref]]]) }
+  const packed = deliver(hits, hard, selected, 1600, 3)
+  assert.deepEqual(packed.refs, [auth.ref, selected[0], selected[1]])
+  assert.equal(packed.decisions.at(-1).reason, 'over_limit')
+  const history = [{ kind: 'pool', payload: { candidates: [[selected[2], '1', 'valid', 'optional']] } },
+    { kind: 'pack', payload: { items: [[selected[2], 'over_limit']] } }]
+  assert.equal(diagnose(history, selected[2]).stage, 'over_limit')
+  assert.throws(() => deliver(hits, { ...hard, pins: [selected[2]] }, selected, 1600, 1), /mandatory_exceeds_limit/)
+  assert.throws(() => deliver(hits, hard, selected, 1, 3), /mandatory_over_budget/)
+  assert.deepEqual(deliver(hits, hard, selected, 1600).refs, [auth.ref, ...selected])
+})
+
+test('policy is a local worker choice, independent of untrusted request fields', async () => {
+  assert.equal(new Resident(null).readPolicy, 'lora')
+  assert.throws(() => new Resident(null, { readPolicy: 'other' }), /invalid_read_policy/)
+  const old = await decide(generation(), runtime('lora'), { ...request, readPolicy: 'assisted' })
+  assert.equal(old.trace.applied_mode, 'lora')
+  assert(!old.result.refs.includes(auth.ref))
+})

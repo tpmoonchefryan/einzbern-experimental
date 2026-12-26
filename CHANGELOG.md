@@ -1,5 +1,11 @@
 # Einzbern Experimental
 
+## 6.0.0-experimental.3 (development)
+
+- Add an opt-in resident R policy combining frozen, adapted and lexical retrieval with a second lookup over eligible titles. Keep the previous policy by default.
+- Prioritize required decision successors under the result count limit. Preserve validation, abstention, byte limits and optional telemetry.
+- Exercise a synthetic unattended handoff separately from reliability trials. Add paired CPU ablations and an isolated installed-model check.
+
 ## 6.0.0-experimental.2 (candidate)
 
 - Use one mana-orchestrate Skill. Pin each channel's verifier and require the current version when switching. Add reversible migration for managed copies.

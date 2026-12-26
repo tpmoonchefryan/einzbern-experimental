@@ -87,6 +87,75 @@ def lexical_scores_raw(sample: dict[str, Any]) -> np.ndarray:
     return scores
 
 
+def reciprocal(scores):
+    """Equal scores share the average rank. A flat ranking supplies no preference."""
+    values, inverse, counts = np.unique(-scores, return_inverse=True, return_counts=True)
+    if len(values) < 2:
+        return np.zeros_like(scores, dtype=np.float64)
+    midpoints = np.cumsum(counts) - 0.5 * (counts - 1)
+    return 1.0 / (20.0 + midpoints[inverse])
+
+
+def assisted_scores(frozen, learned, lexical, symbols):
+    # Rank scales need not be calibrated to one another. A zero-overlap item gets
+    # no lexical vote. Symbol agreement contributes at most half a first-place vote.
+    words = np.where(lexical > 0, reciprocal(lexical), 0.0)
+    return reciprocal(frozen) + words + 0.5 * reciprocal(learned) + 0.025 * symbols
+
+
+class LexicalIndex:
+    """Inverted lists for one private generation. Never mix projections or persist terms."""
+
+    def __init__(self, candidates):
+        self.size = len(candidates)
+        terms, symbols = {}, {}
+        symbol_sizes = np.zeros(self.size)
+        for i, c in enumerate(candidates):
+            for word, tf in Counter(tokenize_bilingual(c["text"])).items():
+                terms.setdefault(word, []).append((i, min(tf, 3)))
+            names = extract_symbols(c["text"])
+            symbol_sizes[i] = len(names)
+            for name in names:
+                symbols.setdefault(name, []).append(i)
+        self.symbols = symbols
+        self.symbol_sizes = symbol_sizes
+        self.terms = {}
+        for word, hits in terms.items():
+            indices, frequency = zip(*hits)
+            self.terms[word] = (np.array(indices, dtype=np.intp), np.array(frequency, dtype=np.int8))
+
+    def score(self, text, include=None):
+        # IDF and normalization are defined on the surviving optional pool after pins.
+        keep = None
+        count = self.size
+        if include is not None:
+            keep = np.zeros(self.size, dtype=bool)
+            keep[include] = True
+            count = len(include)
+        raw = np.zeros(self.size)
+        supported = False
+        for word in dict.fromkeys(tokenize_bilingual(text)):
+            hits = self.terms.get(word)
+            if hits is None:
+                continue
+            indices, frequency = hits
+            df = len(indices) if keep is None else np.count_nonzero(keep[indices])
+            if len(word) >= 2 and df > 0:
+                supported = True
+            idf = math.log(1.0 + (count - df + 0.5) / (df + 0.5))
+            raw[indices] += idf * frequency * (1.5 if len(word) >= 2 else 0.4)
+        names = extract_symbols(text)
+        overlap = np.zeros(self.size)
+        for name in names:
+            if name in self.symbols:
+                overlap[self.symbols[name]] += 1
+        mask = overlap > 0
+        overlap[mask] /= np.sqrt(len(names) * self.symbol_sizes[mask])
+        if include is not None:
+            return raw[include], overlap[include], supported
+        return raw, overlap, supported
+
+
 def make_session(onnx_path: Path, threads: int) -> ort.InferenceSession:
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL

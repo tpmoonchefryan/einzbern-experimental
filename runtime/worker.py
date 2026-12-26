@@ -155,17 +155,19 @@ class Retriever:
 
     def rank(self, req, index, mode, scope, generation=None, skip=()):
         encoded = 0
+        lexical_index = include = None
         if generation:
             # A generation can be named only on the private parent/worker pipe.
-            key = (self.profile, scope, generation)
+            key = (self.profile, scope, generation, mode)
             if "candidates" in req:
                 candidates = req["candidates"]
                 docs, encoded = index.matrix(self, candidates, scope)
                 if self.document != self.query:
                     sessions.pop(self.document, None)
                 prepared.clear()
-                prepared[key] = (candidates, docs)
-            candidates, docs = prepared[key]
+                lexical_index = cpu.LexicalIndex(candidates) if mode == "assisted" else None
+                prepared[key] = (candidates, docs, lexical_index)
+            candidates, docs, lexical_index = prepared[key]
             if skip:
                 omitted = set(skip)
                 include = [i for i, row in enumerate(candidates) if row["ref"] not in omitted]
@@ -192,7 +194,16 @@ class Retriever:
         else:
             score = (docs @ query[0]).astype(np.float64)
         # Pure adapter scoring never executes lexical or symbolic ranking, even for preselection.
-        if mode == "hybrid":
+        if mode == "assisted":
+            if self.profile != "r1" or lexical_index is None:
+                raise ValueError("unsupported assisted policy")
+            frozen = cpu.encode_onnx(session(self.document), self.tokenizer,
+                                     [self.query_prefix + req["input_text"]], self.length)
+            raw, symbols, supported = lexical_index.score(req["input_text"], include)
+            score = cpu.assisted_scores(docs @ frozen[0], score, raw, symbols)
+            extra["unsupported"] = not supported
+            abstain = abstain or not supported
+        elif mode == "hybrid":
             score = self.fuse(req, score, obsolete, docs)
             if self.profile == "r2":
                 abstain = False  # reference hybrid profile uses --disable-abstain
@@ -229,12 +240,16 @@ class Retriever:
                 if match:
                     symbol[i] = len(terms & match) / math.sqrt(len(terms) * len(match))
         lexical = cpu._z_norm(cpu.lexical_scores_raw(req))
-        wn, wl = weights["w_n"], weights["w_lex"]
-        if abs(cpu._cjk_ratio(text) - np.mean([cpu._cjk_ratio(c["text"]) for c in candidates[:8]])) >= 0.35:
-            wn += wl
-            wl = 0.0
-        return (wn * cpu._z_norm(scores) + weights["w_cos"] * cosine + wl * lexical
-                + weights["w_sym"] * symbol - weights["w_obs"] * obsolete)
+        return fuse_scores(weights, candidates, text, scores, cosine, lexical, symbol, obsolete)
+
+
+def fuse_scores(weights, candidates, text, scores, cosine, lexical, symbol, obsolete):
+    wn, wl = weights["w_n"], weights["w_lex"]
+    if abs(cpu._cjk_ratio(text) - np.mean([cpu._cjk_ratio(c["text"]) for c in candidates[:8]])) >= 0.35:
+        wn += wl
+        wl = 0.0
+    return (wn * cpu._z_norm(scores) + weights["w_cos"] * cosine + wl * lexical
+            + weights["w_sym"] * symbol - weights["w_obs"] * obsolete)
 
 
 def timing(req, scope):
@@ -278,6 +293,8 @@ def respond(msg, index):
         result = models[profile].rank(req, index, msg["mode"], msg["scope"],
                                       msg.get("generation"), msg.get("skip", []))
     reason = "ABSTAIN" if result["abstain"] else "RANKED"
+    if result.get("unsupported"):
+        reason = "NO_TERM_SUPPORT"
     if profile == "timing":
         reason = "EVENT_" + result["action"].upper()
     return dict(trace_id=req["trace_id"], slot=req["slot"], bundle_id=msg["bundle"],

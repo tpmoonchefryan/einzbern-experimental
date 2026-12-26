@@ -82,23 +82,27 @@ export function compileConstraints(candidates) {
   }
 }
 
-export function deliver(hits, constraints, selected, budget) {
+export function deliver(hits, constraints, selected, budget, limit = Infinity) {
   const required = new Set(constraints.pins)
   for (const ref of selected) {
     for (const next of constraints.links.get(ref) ?? []) required.add(next)
   }
+  requireValue(required.size <= limit, 'mandatory_exceeds_limit')
   const order = [...new Set([...required, ...selected])]
   const entries = recallCandidateEntries(order.map(ref => {
     requireValue(hits.has(ref), 'unknown_delivery_ref')
     return hits.get(ref)
   }), budget)
-  const refs = entries.map(e => recallCandidateRef(e.hit))
-  const context = entries.map(e => e.line)
+  // A linked successor can consume an optional slot. Never trim the required prefix.
+  const packed = entries.slice(0, limit)
+  const refs = packed.map(e => recallCandidateRef(e.hit))
+  const omitted = new Set(entries.slice(limit).map(e => recallCandidateRef(e.hit)))
+  const context = packed.map(e => e.line)
   const bytes = Buffer.byteLength(context.join('\n'))
   requireValue(bytes <= budget && [...required].every(ref => refs.includes(ref)), 'mandatory_over_budget')
   const decisions = order.map(ref => ({
     ref, bytes: Buffer.byteLength(formatRecallCandidateLine(hits.get(ref))),
-    required: required.has(ref), reason: refs.includes(ref) ? 'packed' : 'over_budget',
+    required: required.has(ref), reason: refs.includes(ref) ? 'packed' : omitted.has(ref) ? 'over_limit' : 'over_budget',
   }))
   return { context, refs, bytes, decisions }
 }

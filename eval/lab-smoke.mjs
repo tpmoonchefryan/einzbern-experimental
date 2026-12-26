@@ -8,10 +8,12 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { handoff, simulate, verifyHandoff } from './colab-case.mjs'
 import { CHANNEL_VERSION as version } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 process.umask(0o077)
-const [archive, sha, models] = process.argv.slice(2)
+const [archive, sha, models, policy = 'lora'] = process.argv.slice(2)
+assert(['lora', 'assisted'].includes(policy))
 assert(archive?.endsWith('.community.tar.gz') && /^[a-f0-9]{64}$/u.test(sha) && models)
 const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
 const home = realpathSync(scratch.path)
@@ -23,7 +25,7 @@ const cli = join(device, 'engine/einzbern.mjs')
 const rt = join(device, 'engine', version, 'emx')
 const uv = (...args) => execFileSync('uv', args, { encoding: 'utf8' }).trim()
 const env = { PATH: process.env.PATH, HOME: home, EINZBERN_HOME: device, TMPDIR: home,
-  EMX_LAB_HOME: home, EMX_DIAGNOSTIC: '1', UV_CACHE_DIR: uv('cache','dir'), UV_PYTHON_INSTALL_DIR: uv('python','dir') }
+  EMX_LAB_HOME: home, EMX_DIAGNOSTIC: '1', EMX_RECALL_POLICY: policy, UV_CACHE_DIR: uv('cache','dir'), UV_PYTHON_INSTALL_DIR: uv('python','dir') }
 function call(args, extra = {}, entry = cli, input) {
   const p = spawnSync(process.execPath, [entry, ...args], {
     env: { ...env, ...extra }, cwd, timeout: 180000, encoding: 'utf8', input,
@@ -79,6 +81,19 @@ try {
     assert.match(bad.stderr,/isolated_linux_home_required/)
     assert(!existsSync(join(app,'memory.sock')))
   }
+  let card
+  if (policy === 'assisted') {
+    e('knowledge-init', '--workspace', library, '--acknowledge-disposable', 'true')
+    const created = e('knowledge-create', ...flags, '--at', now(), '--scope', 'project',
+      '--external-key', 'LAB-TRANSFER-AUTH', '--role-scopes', '-', '--category', 'workflow',
+      '--kind', 'fact', '--tags', 'transfer', '--subject', handoff.title,
+      '--summary', 'Noninteractive Colab CLI setup', '--snippet', 'Select authentication explicitly.',
+      '--accountable-owner-id', 'owner:70853def5c3551fa75fec2f8', '--source-references', '-',
+      '--retrieval', 'default', '--freshness', 'fresh', '--last-verified', '-', '--stale-days', '-',
+      '--export', 'metadata-only', '--body', handoff.body)
+    assert(created.localCommitted && created.verifiedReadback)
+    card = created.id
+  }
   const head = recall('rules-pinned')
   service = spawn(process.execPath, [join(rt,'hosts/memory.mjs')], { env, cwd: app, stdio: ['ignore','ignore','inherit'] })
   for (let i=0; i<120; i++) {
@@ -88,13 +103,26 @@ try {
   }
   const status = e('emx-status').response
   assert(status.serviceReady && status.enabled && !status.telemetry)
+  assert.equal(status.readPolicy, policy)
   assert.equal(status.projects.length,0)
   const warm = e('emx-warm','--wait')
   assert(warm.indexReady && warm.head === head)
+  if (card) {
+    const r = call(['recall', ...flags, '--at', now(), '--view', 'candidates', '--query', handoff.query])
+    assert.equal(r.diagnostic.route, 'model')
+    assert.equal(r.diagnostic.policy, 'assisted')
+    const line = r.value.context.find(s => s.endsWith(card))
+    assert(line && !line.includes('--auth'))
+    const evidence = e('recall-read', '--workspace', library, '--at', now(), '--full', 'true', '--refs', card)
+    assert.equal(evidence.headEventHash, head)
+    const text = evidence.records[0].record.body
+    assert.equal(verifyHandoff(text, handoff.check, simulate), 'preflight_verified')
+  }
   assert.equal(recall('model'),head)
   assert.equal(recall('rules-pinned',{EMX_NATIVE_RECALL:'1'}),head)
   const advice = call(['emx-advise','minutes'], {},cli,'Check contract two')
   assert.equal(advice.value.diagnostic.route,'model')
+  assert.equal(advice.value.diagnostic.policy, 'lora')
   assert.equal(advice.value.response.headEventHash,head)
   const parallel = await Promise.all(Array.from({ length: 4 }, () =>
     promisify(execFile)(process.execPath, [cli,'recall',...flags,'--at',now(),'--view','candidates','--query','LAB-INIT-1'],
@@ -121,7 +149,7 @@ try {
   assert.equal(e('emx-event').response.recorded,false)
   await stop()
   recall('rules-pinned')
-  console.log(JSON.stringify({version,platform:process.platform,arch:process.arch,serviceReady:true,
+  console.log(JSON.stringify({version,policy,syntheticHandoff:Boolean(card),platform:process.platform,arch:process.arch,serviceReady:true,
     indexes:warm.indexes,read:'model',write:'model',successorAfterChange:true,offlinePins:true,
     concurrent:parallel.length,shadowT:true,telemetry:false,linuxIsolation:process.platform==='linux' ? 'verified':'not-applicable'}))
 } finally {

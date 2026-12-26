@@ -14,6 +14,7 @@ export function diagnose(history, ref) {
   else if (decision?.fallback) stage = decision.fallback
   else if (!candidate) stage = 'outside_observed_pool'
   else if (candidate[3] === 'excluded') stage = candidate[2]
+  else if (item?.[1] === 'over_limit') stage = 'over_limit'
   else if (item?.[1] === 'over_budget') stage = 'over_budget'
   else if (decision?.applied === 'rules') stage = 'rule_not_selected'
   else if (decision?.abstain) stage = 'abstained'

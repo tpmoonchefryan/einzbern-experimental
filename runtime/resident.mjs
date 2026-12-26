@@ -49,8 +49,13 @@ export class Resident {
   #tail = Promise.resolve()
   #closed = false
   #prepared
+  #readPolicy
 
-  constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock } = {}) {
+  get readPolicy() { return this.#readPolicy }
+
+  constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock, readPolicy = 'lora' } = {}) {
+    requireValue(['lora', 'assisted'].includes(readPolicy), 'invalid_read_policy')
+    this.#readPolicy = readPolicy
     this.run = run && resolve(run)
     this.cache = cache
     this.python = python
@@ -58,11 +63,16 @@ export class Resident {
     this.timeoutMs = timeoutMs
   }
 
+  #bundle(profile, mode) {
+    const version = this.python ? 'emx-' + this.selected.version : runId
+    return version + '_' + names[profile].replace('__', '_') + '__' + mode
+  }
+
   model(slot, mode, { scope = 'fixture', version } = {}) {
     const profile = chooseProfile(slot, mode, version)
     requireValue(['lora', 'hybrid', 'frozen'].includes(mode), 'invalid_model_mode')
     requireValue(!this.python || profile !== 'r2', 'unavailable_profile')
-    const bundle = (this.python ? 'emx-' + this.selected.version : runId) + '_' + names[profile].replace('__', '_') + '__' + (slot === 'T' ? 'events' : mode)
+    const bundle = this.#bundle(profile, slot === 'T' ? 'events' : mode)
     return {
       bundle_id: bundle, mode: slot === 'T' ? 'events' : mode, profile,
       infer: request => {
@@ -80,15 +90,18 @@ export class Resident {
   // Private, immutable pool from a verified engine generation. Callers on the
   // public socket cannot submit candidate records, identifiers or a generation.
   projected(slot, scope, candidates, query, at, traceId, skip = []) {
-    const model = this.model(slot, 'lora', { scope })
+    requireValue(slot === 'R' || slot === 'W', 'invalid_slot')
+    const mode = slot === 'R' ? this.#readPolicy : 'lora'
+    const profile = chooseProfile(slot, mode)
+    const bundle = this.#bundle(profile, mode)
     const call = async () => {
       const old = this.#prepared
       const hit = old?.candidates === candidates && old.scope === scope && old.slot === slot
       const generation = hit ? old.generation : randomUUID()
       const row = { slot, trace_id: traceId, input_text: query, as_of: at }
       const request = hit ? row : modelInput({ ...row, candidates })
-      const result = await this.#send({ id: randomUUID(), revision: this.python ? indexRevision(slot, this.selected) : runId, profile: model.profile,
-        bundle: model.bundle_id, request, scope, mode: 'lora', generation, skip })
+      const result = await this.#send({ id: randomUUID(), revision: this.python ? indexRevision(slot, this.selected) : runId, profile,
+        bundle, request, scope, mode, generation, skip })
       this.#prepared = { slot, scope, candidates, generation }
       const omit = new Set(skip)
       const pool = skip.length ? candidates.filter(c => !omit.has(c.ref)) : candidates
@@ -102,7 +115,7 @@ export class Resident {
         delete result.order
         delete result.scores
       }
-      return validatePrediction({ ...row, candidates: pool }, result, model.bundle_id)
+      return validatePrediction({ ...row, candidates: pool }, result, bundle)
     }
     const result = this.#tail.then(call)
     this.#tail = result.catch(() => { this.#prepared = undefined })

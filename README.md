@@ -4,7 +4,7 @@
 
 Einzbern 的实验渠道。保留现有记忆库、治理和写入规则，测试本地模型召回、写前建议与常驻记忆服务。成熟能力可合并回[正式版](https://github.com/tpmoonchefryan/einzbern)。
 
-**6.0.0-experimental.2 是待长测的候选版。** 已公开的版本见 [GitHub Releases](https://github.com/tpmoonchefryan/einzbern-experimental/releases)。候选包须使用独立核实的摘要离线安装，正式下载以签名发行记录为准。
+**6.0.0-experimental.3 是本地开发版本。** 已公开的版本见 [GitHub Releases](https://github.com/tpmoonchefryan/einzbern-experimental/releases)。候选包须使用独立核实的摘要离线安装，正式下载以签名发行记录为准。
 
 [安装配套 Skill](https://github.com/tpmoonchefryan/mana-orchestrate-experimental) · [常驻服务与回切](docs/resident.md) · [隐私开关](docs/guard-privacy.md) · [双仓发行检查](docs/release.md) · [Apache-2.0](LICENSE)
 
@@ -16,7 +16,7 @@ Einzbern 的实验渠道。保留现有记忆库、治理和写入规则，测�
 DISABLE_TELEMETRY=1 npx skills add tpmoonchefryan/mana-orchestrate-experimental
 ```
 
-匹配版本已签名发布后，从配套 Skill 目录运行 `node scripts/install.mjs --version 6.0.0-experimental.2` 会自动校验和安装模型。模型包 1.0.0 下载约 371 MiB，解压约 814 MiB。uv 准备 Python 3.11 与锁定的 CPU 依赖。只用规则可加 `--no-models`。安装 Skill 本身不触发下载或修改宿主。模型运行不需要教师模型或 GPU。
+匹配版本已签名发布后，从配套 Skill 目录运行 `node scripts/install.mjs --version 6.0.0-experimental.3` 会自动校验和安装模型。模型包 1.0.0 下载约 371 MiB，解压约 814 MiB。uv 准备 Python 3.11 与锁定的 CPU 依赖。只用规则可加 `--no-models`。安装 Skill 本身不触发下载或修改宿主。模型运行不需要教师模型或 GPU。
 
 [模型卡](distribution/models/MODEL-CARD.md) · [模型许可及上游署名](distribution/models/MODEL-LICENSES.txt) · [模型清单](runtime/models.json) · [审查与打包](docs/models.md)
 
@@ -29,6 +29,10 @@ npm test
 ```
 
 **English** · This is the experimental channel for Einzbern, paired with the unified Mana Orchestrate Skill. Source builds support rule-based replay. Resident inference needs a separate model bundle. Experimental telemetry is off by default. See the [Skill installation guide](https://github.com/tpmoonchefryan/mana-orchestrate-experimental/blob/main/skill/mana-orchestrate/references/experimental-install.md) before changing an active device.
+
+## 召回实验
+
+常驻服务默认保持上一版的 R 排序策略。可在独立的测试设备上选择基座、LoRA 与词项融合排序及标题检索。详情见[配置与验证](docs/resident.md#召回策略)。写入建议和时机判断保持原有边界。
 
 ## 埋点默认关闭
 

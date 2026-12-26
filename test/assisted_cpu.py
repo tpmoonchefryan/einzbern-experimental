@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Run with the verified CPU interpreter and -IB. No model files or network required."""
+import importlib.util
+import math
+from pathlib import Path
+import unittest
+import numpy as np
+
+path = Path(__file__).resolve().parents[1] / "runtime" / "cpu.py"
+spec = importlib.util.spec_from_file_location("cpu", path)
+cpu = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cpu)
+
+
+class AssistedScores(unittest.TestCase):
+    def test_index_matches_reference_after_exclusions(self):
+        candidates = [{"text": text} for text in (
+            "工具 Alpha CLI alpha alpha alpha repo/path", "命令行 --flag 连接", "quiet", "Beta.baz")]
+        index = cpu.LexicalIndex(candidates)
+        for indices in (None, [0, 2, 3], [1], [], [1, 0]):
+            current = candidates if indices is None else [candidates[i] for i in indices]
+            for query in ("工具 Alpha CLI", "命令行 --flag", "quiet", "Beta.baz", "无", "", "repo/path"):
+                with self.subTest(indices=indices, query=query):
+                    raw, overlap, supported = index.score(query, indices)
+                    ref = cpu.lexical_scores_raw({"input_text": query, "candidates": current})
+                    np.testing.assert_allclose(raw, ref, rtol=1e-12)
+                    want = cpu.extract_symbols(query)
+                    terms = [cpu.extract_symbols(c["text"]) for c in current]
+                    expected = [len(want & t) / math.sqrt(len(want) * len(t)) if want and t else 0 for t in terms]
+                    np.testing.assert_allclose(overlap, expected)
+                    tokens = set(cpu.tokenize_bilingual(query))
+                    self.assertEqual(supported, any(len(word) > 1 for c in current
+                                                    for word in tokens.intersection(cpu.tokenize_bilingual(c["text"]))))
+
+    def test_ties_and_flat_scores_do_not_break_permutation_symmetry(self):
+        scores = np.array([4., 0., 4., -2.])
+        np.testing.assert_allclose(cpu.reciprocal(scores), [1/21.5, 1/23, 1/21.5, 1/24])
+        zeros = np.zeros(4)
+        np.testing.assert_equal(cpu.assisted_scores(zeros, zeros, zeros, zeros), zeros)
+        expected = cpu.assisted_scores(scores, -scores, scores.clip(0), zeros)
+        perm = [1, 0, 3, 2]
+        changed = scores[perm]
+        np.testing.assert_allclose(cpu.assisted_scores(changed, -changed, changed.clip(0), zeros), expected[perm])
+
+
+if __name__ == "__main__":
+    unittest.main()

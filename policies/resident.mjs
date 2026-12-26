@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
+import { assist } from './focus.mjs'
 
 const advicePools = new WeakMap()
 export function forAdvice(generation, kind) {
@@ -30,11 +31,16 @@ export async function decide(generation, runtime, req, start = performance.now()
   const scope = workspaceId + '/' + projectId
   const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins)
   const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
-  const chosen = n === 0 ? [] : selectedRefs(prediction, { selection: 'ranked', limit: n })
+  const mode = read ? runtime.readPolicy ?? 'lora' : 'lora'
+  const ranked = n === 0 ? [] : selectedRefs(prediction, { selection: 'ranked', limit: n })
+  const { chosen, focus } = mode === 'assisted'
+    ? assist(pool, query, ranked, ref => prediction.ranked.some(item => item.ref === ref))
+    : { chosen: ranked }
   let response
   let result
   if (read) {
-    const packed = deliver(generation.hits, hard, chosen, header.perPromptBytes)
+    const packed = deliver(generation.hits, hard, chosen, header.perPromptBytes,
+      mode === 'assisted' ? limit : Infinity)
     requireValue(packed.refs.length <= limit, 'mandatory_exceeds_limit')
     const { context, ...rest } = packed
     result = rest
@@ -43,12 +49,12 @@ export async function decide(generation, runtime, req, start = performance.now()
     result = { suggestions: chosen }
     response = { ...result, headEventHash: header.headEventHash, governanceReview: header.governanceReview }
   }
-  const model = { ...prediction, selected: chosen, mode: 'lora', selection: 'ranked', result,
+  const model = { ...prediction, selected: chosen, mode, selection: focus ?? 'ranked', result,
     reason: prediction.reason_code, teacher_arm: 'unknown', probability: prediction.abstain_probability }
   requireValue(generation.valid(), 'snapshot_changed')
   const trace = {
     trace_id: id, slot, project: projectId, source: 'engine', snapshot: header.headEventHash,
-    requested_mode: 'lora', applied_mode: 'lora', as_of: at, write_kind: read ? undefined : kind,
+    requested_mode: mode, applied_mode: mode, as_of: at, write_kind: read ? undefined : kind,
     budget: header.perPromptBytes, coverage, model, mandatory: hard.pins,
     links: [...hard.links], pool: read ? generation.pool : pool,
     elapsed_ms: performance.now() - start, compact: true, fallback: null,
