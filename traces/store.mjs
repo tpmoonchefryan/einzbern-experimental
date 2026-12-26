@@ -48,6 +48,8 @@ function eventsFor(output, meta) {
       ranking: model?.ranked.map(item => [clean(item.ref, refId), item.score]),
       abstain: model?.abstain, probability: model?.probability, threshold: model?.threshold,
       abstention_disabled: model?.abstention_disabled,
+      retry: model?.retry && { rank: model.retry.rank, abstain: model.retry.abstain,
+        elapsed_ms: model.retry.elapsed_ms },
       selected: refs(model?.selected), confidence: refs(model?.confidence_set),
       simulated: refs(model?.result?.refs ?? model?.result?.suggestions), reason: model?.reason,
     }],

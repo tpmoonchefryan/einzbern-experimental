@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { assist } from './focus.mjs'
+import { assist, retryTarget } from './focus.mjs'
 
 const advicePools = new WeakMap()
 export function forAdvice(generation, kind) {
@@ -33,9 +33,23 @@ export async function decide(generation, runtime, req, start = performance.now()
   const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
   const mode = read ? runtime.readPolicy ?? 'lora' : 'lora'
   const ranked = n === 0 ? [] : selectedRefs(prediction, { selection: 'ranked', limit: n })
-  const { chosen, focus } = mode === 'assisted'
+  let { chosen, focus } = mode === 'assisted'
     ? assist(pool, query, ranked, ref => prediction.ranked.some(item => item.ref === ref))
     : { chosen: ranked }
+  let retry
+  if (mode === 'assisted' && n && !hard.named.length && prediction.reason_code === 'ABSTAIN') {
+    const match = retryTarget(pool, query)
+    if (match && !generation.constraints(match.term).named.length) {
+      requireValue(generation.valid(), 'snapshot_changed')
+      const second = await runtime.projected('R', scope, pool, match.term, at, randomUUID(), hard.pins)
+      const index = second.ranked.findIndex(hit => hit.ref === match.ref)
+      retry = { rank: index < 0 ? null : index + 1, abstain: second.abstain, elapsed_ms: second.elapsed_ms }
+      if (!second.abstain && index >= 0 && index < 3) {
+        chosen = [match.ref]
+        focus = 'confirmed_tool'
+      }
+    }
+  }
   let response
   let result
   if (read) {
@@ -49,7 +63,7 @@ export async function decide(generation, runtime, req, start = performance.now()
     result = { suggestions: chosen }
     response = { ...result, headEventHash: header.headEventHash, governanceReview: header.governanceReview }
   }
-  const model = { ...prediction, selected: chosen, mode, selection: focus ?? 'ranked', result,
+  const model = { ...prediction, retry, selected: chosen, mode, selection: focus ?? 'ranked', result,
     reason: prediction.reason_code, teacher_arm: 'unknown', probability: prediction.abstain_probability }
   requireValue(generation.valid(), 'snapshot_changed')
   const trace = {

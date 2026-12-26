@@ -62,7 +62,7 @@ try {
         raw: target ? m.ranked.findIndex(c => c.ref === target) + 1 : null,
         rank: target ? result.refs.indexOf(target) + 1 || null : null,
         trimmed: result.decisions.some(d => d.reason === 'over_limit'),
-        selection: m.selection, reason: m.reason, abstain: m.abstain, refs,
+        retry: m.retry, selection: m.selection, reason: m.reason, abstain: m.abstain, refs,
         ms: trace.elapsed_ms, bytes: result.bytes,
       }
     }

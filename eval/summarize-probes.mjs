@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { assist } from '../policies/focus.mjs'
+import { assist, retryTarget } from '../policies/focus.mjs'
 import { prepare } from '../engine/generation.mjs'
 import { deliver } from '../engine/delivery.mjs'
 
@@ -50,6 +50,15 @@ function load(dir, real) {
       assert.equal(assisted.raw, arms.rrf.rank, 'RRF parity row ' + i)
       assert.equal(assisted.abstain, abstain || !supported)
     }
+    if (assisted.retry) {
+      const retry = retryTarget(gen.eligible, row.query)
+      assert(abstain && retry && !full.refs.length)
+      const { rank, abstain: rejected } = assisted.retry
+      if (!rejected && rank >= 1 && rank <= 3) {
+        const packed = deliver(gen.hits, hard, [retry.ref], 1600, 8)
+        full.refs = packed.refs.map(ref => pos.get(ref))
+      }
+    }
     assert.equal(assisted.fallback, full.fallback)
     assert.deepEqual(assisted.refs, full.refs, 'delivery parity row ' + i)
     return { ...row, arms, lora, assisted, noFocus: noFocus.hit, supported, abstain }
@@ -71,7 +80,8 @@ function summary(rows) {
     const percentile = p => rnd(ms[Math.ceil(ms.length * p) - 1])
     effects[mode] = { returned: count(m, r => r.refs.length), hit: count(m, r => r.rank),
       top3: count(m, r => r.rank && r.rank <= 3), abstain: count(m, r => r.abstain),
-      fallback: count(m, r => r.fallback), trimmed: count(m, r => r.trimmed),
+      fallback: count(m, r => r.fallback), retries: count(m, r => r.retry),
+      confirmed: count(m, r => r.selection === 'confirmed_tool'), trimmed: count(m, r => r.trimmed),
       p50: percentile(.5), p95: percentile(.95), max: percentile(1) }
   }
   return { n: rows.length, targets: new Set(rows.map(r => r.target).filter(Boolean)).size,

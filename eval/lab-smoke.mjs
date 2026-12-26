@@ -112,7 +112,7 @@ try {
     assert.equal(r.diagnostic.route, 'model')
     assert.equal(r.diagnostic.policy, 'assisted')
     const line = r.value.context.find(s => s.endsWith(card))
-    assert(line && !line.includes('--auth'))
+    assert(line && !line.includes('--auth'), JSON.stringify({ card, diagnostic: r.diagnostic, context: r.value.context }))
     const evidence = e('recall-read', '--workspace', library, '--at', now(), '--full', 'true', '--refs', card)
     assert.equal(evidence.headEventHash, head)
     const text = evidence.records[0].record.body

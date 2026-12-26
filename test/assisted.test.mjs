@@ -100,3 +100,36 @@ test('policy is a local worker choice, independent of untrusted request fields',
   assert.equal(old.trace.applied_mode, 'lora')
   assert(!old.result.refs.includes(auth.ref))
 })
+test('one narrower query can confirm a tool, two abstentions and an unrelated second ranking stay empty', async () => {
+  for (const result of ['confirmed', 'unrelated', 'weak']) {
+    const inputs = []
+    const first = runtime('assisted', true)
+    const engine = { readPolicy: 'assisted', projected: async (...args) => {
+      inputs.push(args[3])
+      if (inputs.length === 1) return first.projected(...args)
+      const second = await runtime('assisted', result === 'weak').projected(...args)
+      if (result !== 'unrelated') second.ranked.reverse()
+      return second
+    } }
+    const out = await decide(generation(), engine, request)
+    assert.deepEqual(inputs, [handoff.query, 'colab cli'])
+    assert.deepEqual(out.result.refs, result === 'confirmed' ? [auth.ref] : [])
+    assert.equal(out.trace.model.retry.rank, result === 'unrelated' ? 4 : 1)
+    assert(!JSON.stringify(out.trace.model.retry).includes('colab'))
+  }
+})
+
+test('no retry for a direct tool query, an explicit reference, or invalidated scope', async () => {
+  for (const query of ['Colab CLI', 'LAW ' + handoff.query]) {
+    const out = await decide(generation(), runtime('assisted', true), { ...request, query })
+    assert(!out.trace.model.retry)
+    assert.deepEqual(out.result.refs, query.startsWith('LAW') ? [fillers[0].ref] : [])
+  }
+  let valid = true
+  const stale = { readPolicy: 'assisted', projected: async (...args) => {
+    assert(valid)
+    valid = false
+    return runtime('assisted', true).projected(...args)
+  } }
+  await assert.rejects(decide(generation(pool, () => valid), stale, request), /snapshot_changed/)
+})

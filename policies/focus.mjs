@@ -45,13 +45,22 @@ export function focusedLookup(pool, query) {
     const ref = titles.get(text)
     return ref ? { ref, reason: 'title' } : null
   }
-  const matches = new Set()
+  const matches = new Map()
   for (const key of pairs(text)) {
     const ref = tools.get(key)
-    if (ref) matches.add(ref)
+    if (ref) matches.set(ref, key)
     if (matches.size > 1) return null
   }
-  return matches.size ? { ref: matches.values().next().value, reason: 'tool' } : null
+  if (!matches.size) return null
+  const [ref, term] = matches.entries().next().value
+  return { ref, term, reason: 'tool' }
+}
+
+// Retry only a distinct term already present in the prompt. The second ranking
+// has to support the same card independently. Never expand a title into a query.
+export function retryTarget(pool, query) {
+  const match = focusedLookup(pool, query)
+  return match?.reason === 'tool' && match.term !== normalize(query) ? match : null
 }
 
 export function assist(pool, query, ranked, available) {

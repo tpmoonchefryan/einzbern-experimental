@@ -188,7 +188,7 @@ async function handle(req) {
   const trace = output.trace
   const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
     policy: trace.applied_mode, selection: trace.model.selection,
-    inference_ms: trace.model.elapsed_ms, count: trace.model.indexed, model: trace.model.bundle_id }
+    inference_ms: trace.model.elapsed_ms + (trace.model.retry?.elapsed_ms ?? 0), count: trace.model.indexed, model: trace.model.bundle_id }
   return { epoch: req.epoch, response: output.response, diagnostic, sent(bytes) {
     if (!current || current !== recorder()) return
     const { stats, hosts, journal } = current
