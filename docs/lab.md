@@ -63,6 +63,8 @@ EMX_LOAD_DRAFTS=unique EMX_LOAD_LEVELS=24,32,48 EMX_LOAD_RECHECK=1 node eval/adv
 
 在临时 Linux 设备上执行 `node --test test/linux-mount.test.mjs` 和 `node eval/linux-inventory-race.mjs 1024`。检查未变文件、同挂载点原子替换、删除、目录增删、软链接、硬链接与持续并发替换。替换或删除只允许从头重建证据，绝不沿用原清单。外部挂载、非受管路径、属主、类型或模式不符、多重硬链接继续拒绝。历史记录里的 `outside_linux_lab` 没有文件级元数据，单靠错误码无法证明发生过文件替换。
 
+`node eval/index-installed.mjs "$archive" "$digest" "$models" "$installer" --cycles=32` 用一次隔离安装反复重启临时服务，每次使用新索引，在不改库头的条件下轮换 1、4、8、16 个预热请求。每轮单报成功和失败，检查 SQLite 完整性。去掉 `--cycles` 可以单独测短锁、长锁、持续锁和坏行，追加 `--idle` 再测空闲后重新预热。人为加锁验证的是已知故障下的行为，不能据此反推历史 `index_failed` 的原因。
+
 ### 失败案例配对复放
 
 仅使用已校验的 X3-r1 交接 tar、原版 v2 控制器副本和本地 .4 包。checked 下需有 harness 目录的 controller、scenarios、scorer、persistence、recover 五个 mjs 文件和 bundle/eval/trial.mjs。工具在临时目录验证并复制所需模块，固定输入、模型和评分器，只替换候选版本与摘要。每个案例两边各用独立空库，按相同脚本重建。默认不接受输入，须明确选择模式。

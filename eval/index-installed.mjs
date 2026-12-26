@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Exercise an installed archive against an isolated cache, real model and synthetic Ether.
-// node eval/index-installed.mjs <archive> <sha256> <models> <matching installer> [--idle]
+// node eval/index-installed.mjs <archive> <sha256> <models> <matching installer> [--idle|--cycles=N]
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, mkdtempDisposableSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempDisposableSync, realpathSync, renameSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 process.umask(0o077)
-const [archive, hash, models, installer, idle] = process.argv.slice(2)
-assert(archive && models && installer && /^[0-9a-f]{64}$/u.test(hash) && (!idle || idle === '--idle'))
+const [archive, hash, models, installer, mode] = process.argv.slice(2)
+const idle = mode === '--idle'
+const cycles = Number(/^--cycles=([1-9]\d{0,2})$/u.exec(mode)?.[1] ?? 0)
+assert(archive && models && installer && /^[0-9a-f]{64}$/u.test(hash) && (!mode || idle || cycles))
 const version = basename(archive).replace('.community.tar.gz', '')
 const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
 const root = realpathSync(scratch.path)
@@ -29,6 +31,56 @@ const status = async () => (await call(['emx-status'])).response
 const checkedHead = async () => (await call(['rule-list', '--project', cwd])).headEventHash
 const results = []
 let service, db
+async function start() {
+  service = spawn(process.execPath, [join(device, 'engine', version, 'emx/hosts/memory.mjs')],
+    { cwd: app, env, stdio: ['ignore', 'ignore', 'inherit'] })
+  for (let i = 0; i < 300; i++) {
+    await delay(100)
+    assert.equal(service.exitCode, null)
+    if (existsSync(join(app, 'memory.sock')) && (await status()).ready) break
+  }
+  assert((await status()).ready && !(await status()).telemetry)
+}
+async function stop() {
+  if (service && service.exitCode === null && !service.signalCode) {
+    const end = once(service, 'exit')
+    service.kill()
+    await end
+  }
+  service = undefined
+}
+async function repeatCold(warm, path) {
+  const head = await checkedHead()
+  const rows = []
+  for (let cycle = 0; cycle < cycles; cycle++) {
+    if (cycle) await start()
+    const n = [1, 4, 8, 16][cycle % 4]
+    const calls = await Promise.all(Array.from({ length:n }, () => warm()))
+    const current = await status()
+    const state = current.projects[0]
+    assert(!current.telemetry && await checkedHead() === head)
+    for (const call of calls) if (call.ok) assert.equal(call.head, head)
+    const success = calls.filter(r=>r.ok).length
+    if (success === n) assert(state?.indexReady && Object.values(state.indexes).every(s=>s==='ready'))
+    await stop()
+    assert.equal(realpathSync(path),path)
+    assert.equal(lstatSync(path).nlink,1)
+    const index = new DatabaseSync(path,{readOnly:true})
+    try {
+      assert.equal(index.prepare('PRAGMA integrity_check').get().integrity_check,'ok')
+    } finally { index.close() }
+    // Only the disposable cache is retired, after all test clients have exited.
+    for (const suffix of ['-journal','-shm','-wal']) assert(!existsSync(path+suffix))
+    renameSync(path,join(root,'cycle-'+cycle+'.sqlite'))
+    const row = { cycle, n, success, indexes:state?.indexes, errors:state?.indexErrors,
+      calls:calls.map(({ok,ms,diagnostic:d})=>({ok,ms,reason:d?.reason,stage:d?.stage,retries:d?.retries})) }
+    rows.push(row)
+    console.error(JSON.stringify(row))
+  }
+  assert(!existsSync(join(app,'events.sqlite')))
+  console.log(JSON.stringify({ version, hash, cycles, rows }))
+  if (rows.some(r=>r.success!==r.n)) process.exitCode=2
+}
 try {
   mkdirSync(cwd)
   const install = await call(['--version', version, '--archive', resolve(archive), '--sha256', hash,
@@ -57,14 +109,7 @@ try {
     return checkedHead()
   }
   await mutate(0)
-  service = spawn(process.execPath, [join(device, 'engine', version, 'emx/hosts/memory.mjs')],
-    { cwd: app, env, stdio: ['ignore', 'ignore', 'inherit'] })
-  for (let i = 0; i < 300; i++) {
-    await delay(100)
-    assert.equal(service.exitCode, null)
-    if (existsSync(join(app, 'memory.sock')) && (await status()).ready) break
-  }
-  assert((await status()).ready && !(await status()).telemetry)
+  await start()
   const warm = async () => {
     const start = performance.now()
     try {
@@ -77,72 +122,71 @@ try {
       return { ok: false, diagnostic: JSON.parse(line), ms: Math.round(performance.now() - start) }
     }
   }
-  const first = await warm()
-  assert(first.ok && first.head === await checkedHead())
   const path = join(app, 'index.sqlite')
-  assert(realpathSync(path) === path && lstatSync(path).isFile() && lstatSync(path).nlink === 1)
-  db = new DatabaseSync(path)
-  const samples = ['unlocked', 'short', 'long', 'sustained', 'corrupt']
-  for (const [i, name] of samples.entries()) {
-    const head = await mutate(i + 1)
-    const hold = { short: 1500, long: 4000, sustained: Infinity }[name]
-    if (name === 'corrupt') db.exec('UPDATE embeddings SET digest=zeroblob(32)')
-    if (hold) db.exec('BEGIN IMMEDIATE')
-    let result
-    try {
-      const pending = warm()
-      if (Number.isFinite(hold)) {
-        await delay(hold)
-        db.exec('ROLLBACK')
+  if (cycles) await repeatCold(warm,path)
+  else {
+    const first = await warm()
+    assert(first.ok && first.head === await checkedHead())
+    assert(realpathSync(path) === path && lstatSync(path).isFile() && lstatSync(path).nlink === 1)
+    db = new DatabaseSync(path)
+    const samples = ['unlocked', 'short', 'long', 'sustained', 'corrupt']
+    for (const [i, name] of samples.entries()) {
+      const head = await mutate(i + 1)
+      const hold = { short: 1500, long: 4000, sustained: Infinity }[name]
+      if (name === 'corrupt') db.exec('UPDATE embeddings SET digest=zeroblob(32)')
+      if (hold) db.exec('BEGIN IMMEDIATE')
+      let result
+      try {
+        const pending = warm()
+        if (Number.isFinite(hold)) {
+          await delay(hold)
+          db.exec('ROLLBACK')
+        }
+        result = await pending
+      } finally { if (db.isTransaction) db.exec('ROLLBACK') }
+      const state = (await status()).projects[0]
+      const { attempts, retries, retryDetails, reason } = result.diagnostic
+      const row = { name, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, errors: state.indexErrors }
+      if (result.ok) assert.equal(result.head, head)
+      assert.equal(await checkedHead(), head)
+      if (!result.ok) {
+        if (name === 'corrupt') db.exec('DELETE FROM embeddings')
+        const recovery = await warm()
+        assert(recovery.ok && recovery.head === head)
+        row.freshRecoveryMs = recovery.ms
       }
-      result = await pending
-    } finally { if (db.isTransaction) db.exec('ROLLBACK') }
-    const state = (await status()).projects[0]
-    const { attempts, retries, retryDetails, reason } = result.diagnostic
-    const row = { name, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, errors: state.indexErrors }
-    if (result.ok) assert.equal(result.head, head)
-    assert.equal(await checkedHead(), head)
-    if (!result.ok) {
-      if (name === 'corrupt') db.exec('DELETE FROM embeddings')
-      const recovery = await warm()
-      assert(recovery.ok && recovery.head === head)
-      row.freshRecoveryMs = recovery.ms
+      assert.equal(await checkedHead(), head)
+      assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+      results.push(row)
+      console.error(JSON.stringify(row))
     }
-    assert.equal(await checkedHead(), head)
-    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
-    results.push(row)
-    console.error(JSON.stringify(row))
+    let afterIdle
+    if (idle) {
+      const head = await checkedHead()
+      await delay(52000)
+      const s = await status()
+      const start = performance.now()
+      const answer = await invoke(process.execPath, [cli, 'emx-warm', '--wait'], settings)
+      assert.equal(JSON.parse(answer.stdout).head, head)
+      const elapsedMs = Math.round(performance.now() - start)
+      const writer = await status()
+      const adv = Promise.all(['minutes', 'card'].map(async kind => {
+        const started = performance.now()
+        const p = invoke(process.execPath, [cli, 'emx-advise', kind], settings)
+        p.child.stdin.end('Review batch transfer schedule')
+        const r = JSON.parse((await p).stdout)
+        assert(r.response.headEventHash === head && r.diagnostic.head === head && r.diagnostic.route === 'model')
+        return { kind, ms: Math.round(performance.now() - started), poolHit: r.diagnostic.workerTiming?.poolHit }
+      }))
+      afterIdle = { residentBefore: s.writer, residentAfter: writer.writer, writers: writer.writerProcesses,
+        idleSeconds: 52, elapsedMs, advisory: await adv }
+      assert.equal(head, await checkedHead())
+    }
+    assert(!(await status()).telemetry && !existsSync(join(app, 'events.sqlite')))
+    console.log(JSON.stringify({ version, hash, installed: install.installTreeDigest, firstMs: first.ms, results, afterIdle }, null, 2))
   }
-  let afterIdle
-  if (idle) {
-    const head = await checkedHead()
-    await delay(52000)
-    const s = await status()
-    const start = performance.now()
-    const answer = await invoke(process.execPath, [cli, 'emx-warm', '--wait'], settings)
-    assert.equal(JSON.parse(answer.stdout).head, head)
-    const elapsedMs = Math.round(performance.now() - start)
-    const writer = await status()
-    const adv = Promise.all(['minutes', 'card'].map(async kind => {
-      const started = performance.now()
-      const p = invoke(process.execPath, [cli, 'emx-advise', kind], settings)
-      p.child.stdin.end('Review batch transfer schedule')
-      const r = JSON.parse((await p).stdout)
-      assert(r.response.headEventHash === head && r.diagnostic.head === head && r.diagnostic.route === 'model')
-      return { kind, ms: Math.round(performance.now() - started), poolHit: r.diagnostic.workerTiming?.poolHit }
-    }))
-    afterIdle = { residentBefore: s.writer, residentAfter: writer.writer, writers: writer.writerProcesses,
-      idleSeconds: 52, elapsedMs, advisory: await adv }
-    assert.equal(head, await checkedHead())
-  }
-  assert(!(await status()).telemetry && !existsSync(join(app, 'events.sqlite')))
-  console.log(JSON.stringify({ version, hash, installed: install.installTreeDigest, firstMs: first.ms, results, afterIdle }, null, 2))
 } finally {
   db?.close()
-  if (service && service.exitCode === null && !service.signalCode) {
-    const end = once(service, 'exit')
-    service.kill()
-    await end
-  }
+  await stop()
   scratch.remove()
 }

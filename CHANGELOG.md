@@ -6,6 +6,7 @@
 - Share a connected W builder through cold starts and recheck every source byte before reusing an encrypted projection from an explicit full warm on local APFS.
 - Check bilingual work and decision matches against their shared subject. Recheck single-topic queries only with agreement on the original ranked record or verified pair.
 - Bound SQLite contention on local vector indexes, report separate index failures and re-prime idle workers on a full warm. No automatic retry for corrupt cache rows.
+- Reject changed Linux file identities and restart an inventory after safe local replacement. Retain mandatory mount, ownership, file type and link checks.
 
 ## 6.0.0-experimental.4 (development)
 
