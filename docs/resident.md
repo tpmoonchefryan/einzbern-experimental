@@ -72,7 +72,15 @@ node "$engine" emx-telemetry status
 
 旧设备切到新版引擎后，在注册项目中用 Node 执行已安装的 emx/scripts/skills.mjs plan，再执行 migrate。它核对引擎登记的副本，备份原目录，迁移匹配首版摘要的旧实验入口，保留用户改动。保存返回的 backup。回切时先撤销当前服务，再在当前引擎内执行 skills.mjs restore BACKUP，最后按需执行 engine-rollback。全新设备通过引擎的 setup 流程配置宿主。
 
-从已注册项目执行 attach 会由前台尝试预热。serviceReady 表示进程可接收请求。每个项目只对报告中的 head 和 epoch 给出 indexes 与 indexReady。使用启动器的 emx-warm --wait 校验当前绑定并等待 R、纪要建议、卡片建议全部就绪。库头改变时重新执行。长时间建库时 R 会优先按显式编号和现行后继提供受预算限制的结果，W 可返回 index_building 和空建议。EMX_DIAGNOSTIC=1 能区分 model、rules-pinned、native 和 deferred。诊断只供调用进程读取，不打开实验事件收集。
+从已注册项目执行 attach 会由前台尝试预热。serviceReady 表示进程可接收请求。每个项目只对报告中的 head 和 epoch 给出 indexes 与 indexReady。使用启动器的 emx-warm --wait 校验当前绑定并等待 R、纪要建议、卡片建议全部就绪。长时间建库时 R 可按显式编号和现行后继提供受预算限制的结果，W 可返回 index_building 和空建议。
+
+### 快照变化和诊断
+
+R、W 草稿推理和预热仅对快照变化、索引构建中和三类连接中断重试，最多重试三次。每次重新解析项目、记忆库和用户库，核验新快照。绑定改变、停用和安全校验失败会终止这条路径。真实写入和 T 事件不重试。R 的常驻请求共用 6.5 秒预算，W 共用 60 秒，预热等待共用 1 小时。这些预算不包含进程启动和原生回退，不能中断正在运行的文件系统调用。
+
+设置 `EMX_DIAGNOSTIC=1` 后，R 在标准错误输出结构化交付信息，W 和预热成功时在 JSON 结果提供 diagnostic，失败时在标准错误输出诊断行。调用方仍需独立保存退出码、信号和超时。attempts 包含首次请求，retries 和 retryDetails 说明触发重试的原因、阶段、用时和等待时间。没有证据的失败归为未知。调试开关不会启用持久埋点。
+
+明确要求沿用或核对历史决定且召回为空时，UserPromptSubmit 可额外给出核对提示。CLI 的 candidates 视图将提示放在独立字段 `decisionReminder`。提示不含历史值，不能作为有效证据，不增加交付条数或字节数。设置 `EMX_DECISION_REMINDER=0` 关闭。提示只识别部分中英文表达，调用方须自行展示该字段。
 
 ## 独立切换模型
 

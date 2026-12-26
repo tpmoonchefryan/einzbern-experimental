@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+import { randomInt } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const transient = new Set(['snapshot_changed', 'index_building', 'service_closed', 'EPIPE', 'ECONNRESET'])
+const reasons = new Set([...transient, 'inactive', 'scope_mismatch', 'unsafe_source', 'unsupported_volume',
+  'different_device', 'private_socket_required', 'invalid_request', 'invalid_projection', 'targeted_review',
+  'unregistered_project', 'service_deadline', 'service_unavailable', 'rules_selected', 'response_too_large',
+  'wrong_reply', 'invalid_advice', 'invalid_recall', 'invalid_warm', 'index_failed', 'index_deadline',
+  'unverified_library', 'native_settings_required', 'cards_incomplete', 'invalid_budget', 'inference_timeout',
+  'mandatory_over_budget', 'mandatory_exceeds_limit', 'unresolved_successor', 'outside_linux_lab', 'EACCES', 'ENOENT', 'ECONNREFUSED', 'EMFILE', 'EAGAIN'])
+const stages = new Set(['binding', 'inventory', 'request', 'projection', 'publish', 'verify', 'poll', 'backoff'])
+const delays = [25, 75, 200]
+
+export function safeReason(error) {
+  const reason = error?.code ?? error?.message
+  return reasons.has(reason) ? reason : 'unknown'
+}
+
+// A retry must start at binding resolution, never with a saved projection.
+// Do not call this for commits, writes, T events or telemetry.
+export async function recover(slot, run, { pause = sleep, now = () => performance.now() } = {}) {
+  const budget = { R: 6500, warm: 3600000, W: 60000 }[slot]
+  if (!Number.isFinite(budget)) throw Error('invalid_request')
+  const started = now()
+  const retries = [], retryDetails = []
+  let original, stage, attempts = 0
+  const remaining = () => {
+    const left = Math.floor(started + budget - now())
+    if (left <= 0) throw Error(slot === 'warm' ? 'index_deadline' : 'service_deadline')
+    return left
+  }
+  function checkScope(binding, proof) {
+    const scope = [binding.libraryId, binding.libraryPath, binding.entry.projectId, binding.entry.projectPath, proof.user]
+    if (!scope.every(v => typeof v === 'string' && v.length)) throw Error('scope_mismatch')
+    original ??= scope
+    if (scope.some((v, i) => v !== original[i])) throw Error('scope_mismatch')
+  }
+  const mark = value => { stage = stages.has(value) ? value : 'unknown' }
+  const stats = () => ({ attempts, retries, retryDetails, stage, elapsedMs: Math.max(0, Math.round(now() - started)) })
+  try {
+    for (;;) {
+      remaining()
+      attempts++
+      stage = 'binding'
+      let checked = false
+      const entered = now()
+      const retryable = error => attempts <= delays.length && transient.has(safeReason(error))
+      let reason
+      try {
+        const reply = await run({ remaining, mark, retryable,
+          checkScope(binding, proof) { checkScope(binding, proof); checked = true } })
+        remaining()
+        if (!checked) throw Error('scope_mismatch')
+        if (slot !== 'W' || reply.diagnostic.route !== 'deferred' || attempts > delays.length)
+          return { ...reply, diagnostic: { ...reply.diagnostic, ...stats() } }
+        reason = 'index_building'
+      } catch (error) {
+        if (!retryable(error)) throw error
+        reason = safeReason(error)
+      }
+      const delay = delays[attempts - 1]
+      const waitMs = Math.min(remaining(), delay + randomInt(delay))
+      retries.push(reason)
+      retryDetails.push({ stage, reason, elapsedMs: Math.round(now() - entered), waitMs })
+      stage = 'backoff'
+      await pause(waitMs)
+    }
+  } catch (error) {
+    const reason = safeReason(error)
+    throw Object.assign(Error(reason), { diagnostic: { route: 'error', slot, reason, ...stats() } })
+  }
+}
+
+// A changed epoch restarts the entire wait, including starting all three jobs.
+// A failed job, missing index or a changed binding cannot be reported as ready.
+export function warmIndex(request, wait, options = {}) {
+  return recover('warm', async control => {
+    let epoch, head, polls = 0
+    for (;;) {
+      const result = await request(!polls, control)
+      const r = result.response
+      if (!result.epoch || !r?.head || !r.indexes) throw Error('invalid_warm')
+      epoch ??= result.epoch
+      head ??= r.head
+      if (epoch !== result.epoch || head !== r.head) throw Error('snapshot_changed')
+      const states = ['R', 'minutes', 'card'].map(key => r.indexes[key])
+      if (states.includes('failed')) throw Error('index_failed')
+      if (states.some(v => !['cold', 'building', 'ready'].includes(v)) ||
+          r.indexReady !== states.every(v => v === 'ready')) throw Error('invalid_warm')
+      if (!wait || r.indexReady)
+        return { ...result, diagnostic: { route: r.indexReady ? 'ready' : 'building', slot: 'warm', polls } }
+      control.mark('poll')
+      await (options.pause ?? sleep)(Math.min(100 * 2 ** Math.min(polls++, 4), 1500, control.remaining()))
+      control.remaining()
+    }
+  }, options)
+}

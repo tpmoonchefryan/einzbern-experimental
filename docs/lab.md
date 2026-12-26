@@ -33,3 +33,32 @@ node eval/lab-smoke.mjs "$CANDIDATE" "$SHA256" "$MODELS"
 | end | case、arm、passed、rework、tokens、violations、evidence。passed 为独立断言布尔值，rework 和 tokens 为非负整数，evidence 为证据包 SHA-256。每臂一次 |
 
 violations 是数组，可填 unauthorized、scope、guard、lost、obsolete、missingSuccessor、restore、optOut。丢失结果留在分母内。每个标准配对场景必须含一次可测的召回。B/C 无请求或 D 未命中 R 模型时不能计为有效通过。纯断电、全程禁模型等专项故障试验应单独汇总。缺证或存在违规时返回码 2，输入格式错误时非零退出。完整性与零违规仅是必要条件，转正仍须检查通过率、差异及置信区间、故障证据和平台专项结果。
+
+## 开发仓离线验证
+
+下列命令从源码仓根目录执行，使用独立临时设备和已核验的本地安装包。R 测试交替运行召回和预热，每组安排零至两次替代决定。W 测试在固定库头和并发变更两种情况下分别执行纪要与卡片建议。跨越写入的请求不能仅凭命中任一端的库头计为独立验证成功。负载包含 CLI 启动成本。
+
+```sh
+node eval/recovery-ablation.mjs
+node eval/advisory-load.mjs "$archive" "$digest" "$models" 3 "" R
+node eval/advisory-load.mjs "$archive" "$digest" "$models" 3 "" W
+```
+
+### 失败案例配对复放
+
+仅使用已校验的 X3-r1 交接 tar、原版 v2 控制器副本和本地 .4 包。checked 下需有 harness 目录的 controller、scenarios、scorer、persistence、recover 五个 mjs 文件和 bundle/eval/trial.mjs。工具在临时目录验证并复制所需模块，固定输入、模型和评分器，只替换候选版本与摘要。每个案例两边各用独立空库，按相同脚本重建。默认不接受输入，须明确选择模式。
+
+```sh
+node eval/sealed-replay.mjs --precheck --kit "$kit" --checked "$checked" \
+  --candidate "$archive" --sha256 "$digest"
+```
+
+短测只使用固定非盲种子 90001001 的八个合成题。正式复放须等待封存后单独导出最终小时检查点的 COMMITTED.json、SHA256SUMS、state.json、coverage.json、trial-summary.json 及结果目录的完整 trial.jsonl，放在同一个离线目录。从可信封存记录独立取得 marker 和 trial 的 SHA-256，传入对应的 run ID。工具拒绝在途检查点、提前排空、缺臂、队列缺项、版本漂移、摘要或场景不符。封存摘要的真实性由提供方保证。
+
+```sh
+node eval/sealed-replay.mjs --sealed "$exported" --run "$run_id" \
+  --marker "$marker_sha" --trial "$trial_sha" --kit "$kit" --checked "$checked" \
+  --candidate "$archive" --sha256 "$digest" --offset 0 --limit 16
+```
+
+按失败 D 案例编号升序分批，省略 offset 和 limit 可覆盖完整失败集合。保留两侧的首次与后续召回、实际交付、读回、预热、两类 W、退出状态和违规。每个 W 前后分别读取权威库头。独立核验要求前后同头、返回头和诊断头都匹配。技术中断计入 incomplete，结束时返回 2。localPassed 沿用 v2 评分，配对改善另要求 fullyVerified，二者分别报告。该工具使用确定性 local-precheck 执行器，无法还原 GPU 代理、原始库增长轨迹或并发时序。不得覆盖正式判分或把结果计入正式分母。

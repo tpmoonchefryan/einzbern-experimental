@@ -8,7 +8,8 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 process.umask(0o077)
-const [archive, sha, models, repeats='2', installer] = process.argv.slice(2)
+const [archive, sha, models, repeats='2', installer, mode='W'] = process.argv.slice(2)
+assert(['R', 'W'].includes(mode))
 assert(archive && /^[a-f0-9]{64}$/.test(sha) && models && /^[1-9]\d?$/.test(repeats))
 const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
 const home = realpathSync(scratch.path)
@@ -28,7 +29,9 @@ function invoke(args, input='', file=cli) {
         let body
         try { body=JSON.parse(out) } catch { /* a failed call stays in the denominator */ }
         const reason=err.match(/(?:Error: |"error":\s*")([a-z_]{3,60})/u)?.[1]
-        resolveCall({body, detail:error?(err||out).slice(-700):'', error:error ? reason ?? body?.reasonCode ?? 'exit_'+error.code : null})
+        const line=err.split('\n').find(s=>s.startsWith('{"route"'))
+        const diagnostic=line ? JSON.parse(line) : body?.diagnostic
+        resolveCall({body, diagnostic, status:error?.code??0, detail:error?(err||out).slice(-700):'', error:error ? reason ?? body?.reasonCode ?? 'exit_'+error.code : null})
       })
     child.stdin.on('error',()=>{})
     child.stdin.end(input)
@@ -58,6 +61,7 @@ try {
     '--body','Limit retries to three.'])
   assert(card.localCommitted && card.verifiedReadback)
   let revision=0, prior
+  const decisions=[]
   async function mutate(){
     const n=++revision
     const row=await checked(['minutes-record',...flags,'--at',now(),'--actor','agent:lab',
@@ -65,9 +69,13 @@ try {
       '--decisions','Record the transfer number '+n,...(prior?['--supersedes',prior+'#D1=D1']:[])])
     assert(row.localCommitted && row.verifiedReadback)
     prior=row.ids[0]
+    decisions.push(prior+'#D1')
     return performance.now()
   }
   await mutate()
+  const work=mode==='R' && (await checked(['work-create',...flags,'--at',now(),'--actor','agent:lab',
+    '--kind','Initiative','--external-key','LOAD-INIT-1','--title','Resolve active decision','--decided-in',prior])).ids[0]
+  if(work)await mutate()
   service=spawn(process.execPath,[join(device,'engine',version,'emx/hosts/memory.mjs')],{env,cwd:app,stdio:['ignore','ignore','inherit']})
   for(let i=0;i<200;i++){
     await sleep(100)
@@ -81,7 +89,8 @@ try {
   let readbacks = 0
   async function burst(n, changing, round){
     const warm=await checked(['emx-warm','--wait'])
-    const before=(await getState()).headEventHash
+    const initial=await getState(), before=initial.headEventHash
+    assert.equal(initial.projectId,project)
     assert(before && warm.indexReady && before===warm.head)
     const begin=performance.now()
     const calls=Array.from({length:n},async(_,i)=>{
@@ -89,9 +98,9 @@ try {
       const relevant=isCard && (i+round)%4===0
       const draft=isCard ? relevant ? 'Batch transfer retry schedule' : 'Cumulonimbus clouds in a tropical cyclone' : 'Transport record audit'
       const start=performance.now()
-      const {body,error}=await invoke(['emx-advise',kind],draft)
+      const {body,error,diagnostic:diag,status}=await invoke(['emx-advise',kind],draft)
       const end=performance.now()
-      const diag=body?.diagnostic, resp=body?.response
+      const resp=body?.response
       const valid=!error && diag?.slot==='W' && diag.route==='model' &&
         diag.policy===(isCard?'fusion':'lora') && diag.model===(isCard?'emx-1.0.0_frozen_e5_small_doc_encoder__fusion':'emx-1.0.0_W_prod_v1_dual_dora_C_kl__lora') &&
         typeof diag.trace==='string' && diag.trace.length>=8 && !seen.has(diag.trace) &&
@@ -99,17 +108,19 @@ try {
         typeof diag.head==='string' && diag.head===resp?.headEventHash && Array.isArray(resp.suggestions) &&
         resp.suggestions.every(ref=>typeof ref==='string' && ref.length>0) && diag.count>=resp.suggestions.length
       if(valid)seen.add(diag.trace)
-      return {kind,end,ms:Math.round(end-start),head:diag?.head,valid,reason:error??(valid?'ok':diag?.reason??'missing_evidence'),
+      return {kind,end,status,ms:Math.round(end-start),head:diag?.head,valid,reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
         attempts:diag?.attempts??null,retryReasons:diag?.retries??[],cardCorrect:isCard?Boolean(valid&&(relevant?resp.suggestions.includes(card.id):resp.suggestions.length===0)):null}
     })
     const change=changing?sleep(80).then(mutate):null
     const [done,committed]=await Promise.all([Promise.all(calls),change])
-    const after=(await getState()).headEventHash
+    const state=await getState(), after=state.headEventHash
+    assert(before && after && state.projectId===project)
     assert.equal(before!==after,changing)
     for(const {head,end,...record} of done){
       const unexpected=record.valid && head!==before && head!==after
       const overlappingPrior=record.valid && changing && head===before && end>=committed
-      rows.push({...record,n,changing,round,unexpected,overlappingPrior})
+      rows.push({...record,n,changing,round,unexpected,overlappingPrior,
+        evidence:!record.valid?'unverified':changing?'changed':unexpected?'mismatch':'verified'})
     }
     if (changing) {
       // Only requests begun after the mutation was acknowledged must see its new head.
@@ -120,8 +131,59 @@ try {
     }
     console.error(version,round,n,changing,done.filter(r=>r.valid).length,Math.round(performance.now()-begin))
   }
+  const recall=()=>invoke(['recall',...flags,'--at',now(),'--view','candidates','--query','LOAD-INIT-1'])
+  async function readBurst(n, changes, round){
+    const heads=new Map()
+    const capture=async()=>heads.set((await getState()).headEventHash,prior+'#D1')
+    const warm=await checked(['emx-warm','--wait'])
+    await capture()
+    assert(warm.indexReady && heads.has(warm.head))
+    const begin=performance.now()
+    const write=async()=>{
+      for(let i=0;i<changes;i++){
+        if(!i)await sleep([45,85,0][round%3])
+        await mutate()
+        await capture()
+      }
+    }
+    const updates=write()
+    const done=await Promise.all(Array.from({length:n},async(_,i)=>{
+      const kind=(round+i)%3===1?'warm':'R'
+      const start=performance.now()
+      const call=kind==='R'?await recall():await invoke(['emx-warm','--wait'])
+      return {kind,call,ms:Math.round(performance.now()-start)}
+    }))
+    await updates
+    assert.equal(heads.size,changes+1)
+    const current=[...heads.keys()].at(-1)
+    const validRead=body=>{
+      const context=body?.context?.join('\n')??''
+      const correct=heads.get(body?.headEventHash)
+      return Boolean(correct && context.includes(work) && context.includes(correct) &&
+        !decisions.some(id=>id!==correct && context.includes(id)) &&
+        body.governanceReview?.targetProjectId===project && Buffer.byteLength(context)<=body.perPromptBytes)
+    }
+    for(const {kind,call:{body,error,diagnostic:diag,status},ms} of done){
+      const observed=heads.has(kind==='warm'?body?.head:body?.headEventHash)
+      const correct=kind==='R'?validRead(body):null
+      const valid=!error && (kind==='warm' ? Boolean(body?.indexReady && observed) :
+        correct && diag?.deliveredCount===body.context.length &&
+        (diag?.route==='native' || diag?.head===body.headEventHash))
+      rows.push({n,changes,round,kind,ms,valid,status,observed,correct,lines:body?.context?.length??null,route:diag?.route??(error?'error':'ready'),
+        reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
+        attempts:diag?.attempts??null,retryReasons:diag?.retries??[]})
+    }
+    const check=await recall()
+    assert(!check.error && validRead(check.body) && check.body.headEventHash===current)
+    readbacks++
+    console.error(version,round,n,changes,rows.slice(-n).filter(r=>r.valid).length,Math.round(performance.now()-begin))
+  }
   for(let round=0;round<Number(repeats);round++){
     for(const n of [1,4,8,16,24,32]){
+      if(mode==='R'){
+        for(const count of round%2?[2,1,0]:[0,1,2])await readBurst(n,count,round)
+        continue
+      }
       for(const changing of round%2?[true,false]:[false,true]) await burst(n,changing,round)
     }
   }

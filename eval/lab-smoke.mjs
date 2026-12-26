@@ -100,6 +100,33 @@ try {
     card = created.id
   }
   const head = recall('rules-pinned')
+  // Failed CLI calls must preserve nonzero exit status, including when no service is reachable.
+  for (const args of [['emx-advise', 'minutes'], ['emx-advise', 'card'], ['emx-warm', '--wait']]) {
+    for (const enabled of ['0', '1']) {
+      const p = spawnSync(process.execPath, [cli, ...args], { env: { ...env, EMX_DIAGNOSTIC: enabled },
+        cwd, timeout: 15000, encoding: 'utf8', input: 'private-sentinel-never-echo' })
+      assert(Number.isInteger(p.status) && p.status !== 0)
+      const line = p.stderr.split('\n').find(s => s.startsWith('{"route"'))
+      assert.equal(Boolean(line), enabled === '1')
+      if (!line) continue
+      const diag = JSON.parse(line)
+      assert.equal(diag.route, 'error')
+      assert.equal(diag.slot, args[0] === 'emx-warm' ? 'warm' : 'W')
+      assert.equal(diag.attempts, 1)
+      assert.equal(diag.reason, 'ENOENT')
+      assert(!line.includes(home) && !line.includes('private-sentinel'))
+    }
+  }
+  const missing = spawnSync(process.execPath, [cli, 'recall', '--workspace', join(home,'absent-library'),
+    '--project-id', p, '--query', 'private-sentinel-never-echo', '--at', now(), '--view', 'candidates'],
+    { env, cwd, timeout: 15000, encoding:'utf8' })
+  assert(Number.isInteger(missing.status) && missing.status !== 0)
+  const failedRead = missing.stderr.split('\n').find(line => line.startsWith('{"route"'))
+  assert(failedRead && !failedRead.includes(home) && !failedRead.includes('private-sentinel'))
+  const diagnostic = JSON.parse(failedRead)
+  assert.equal(diagnostic.reason, 'recall_failed')
+  assert.equal(diagnostic.previousReason, 'scope_mismatch')
+  assert.equal(diagnostic.route, 'error')
   service = spawn(process.execPath, [join(rt,'hosts/memory.mjs')], { env, cwd: app, stdio: ['ignore','ignore','inherit'] })
   for (let i=0; i<120; i++) {
     await sleep(100)
@@ -189,24 +216,46 @@ try {
     assert(miss.diagnostic.indexedCount > 0 && miss.diagnostic.deliveredCount === 0)
     check(miss, 'model', [])
   }
+  const history = '核对此前敲定的星际迁移阈值是多少？'
+  if (policy === 'fusion') {
+    for (const extra of [{}, { EMX_NATIVE_RECALL: '1' }, { EMX_DECISION_REMINDER: '0' }]) {
+      const r = probe(history, extra)
+      check(r, extra.EMX_NATIVE_RECALL ? 'native' : 'model', [])
+      assert.deepEqual(r.value.context, [])
+      const code = extra.EMX_DECISION_REMINDER ? undefined : 'DECISION_UNVERIFIED'
+      assert.equal(r.value.decisionReminder?.code, code)
+      assert.equal(r.diagnostic.reminder, code)
+    }
+    assert.equal(pinned.value.decisionReminder, undefined)
+    assert.equal(native.value.decisionReminder, undefined)
+  }
   for (const host of ['codex', 'antigravity', 'claude-code', 'kiro']) {
-    const prompt = 'LAB-INIT-1'
-    const request = { cwd, prompt, hook_event_name: 'UserPromptSubmit' }
-    const vars = { ...env, EINZBERN_HOST: host }
-    if (host === 'kiro') vars.USER_PROMPT = prompt
-    if (host === 'claude-code') vars.CLAUDE_PROJECT_DIR = cwd
-    if (host === 'antigravity') Object.assign(request, {
-      lastUserInput: prompt, invocationNum: 0, hook_event_name: 'PreInvocation',
-    })
-    const r = spawnSync(process.execPath, [join(device, 'engine/hook.mjs'), 'user-prompt-submit'],
-      { input: JSON.stringify(request), env: vars, cwd, timeout: 30000, encoding: 'utf8' })
-    assert.equal(r.status, 0, r.stderr)
-    const injected = host === 'kiro' ? r.stdout : host === 'antigravity'
-      ? JSON.parse(r.stdout).injectSteps[0].systemMessage.systemMessage
-      : JSON.parse(r.stdout).hookSpecificOutput.additionalContext
-    for (const line of pinned.value.context) assert(injected.includes(line))
-    const diagnostic = JSON.parse(r.stderr.trim().split('\n').at(-1))
-    check({ diagnostic }, 'model', pinned.value.context, host)
+    for (const prompt of policy === 'fusion' ? ['LAB-INIT-1', history] : ['LAB-INIT-1']) {
+      const request = { cwd, prompt, hook_event_name: 'UserPromptSubmit' }
+      const vars = { ...env, EINZBERN_HOST: host }
+      if (host === 'kiro') vars.USER_PROMPT = prompt
+      if (host === 'claude-code') vars.CLAUDE_PROJECT_DIR = cwd
+      if (host === 'antigravity') Object.assign(request, {
+        lastUserInput: prompt, invocationNum: 0, hook_event_name: 'PreInvocation',
+      })
+      const r = spawnSync(process.execPath, [join(device, 'engine/hook.mjs'), 'user-prompt-submit'],
+        { input: JSON.stringify(request), env: vars, cwd, timeout: 30000, encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+      const injected = host === 'kiro' ? r.stdout : host === 'antigravity'
+        ? JSON.parse(r.stdout).injectSteps[0].systemMessage.systemMessage
+        : JSON.parse(r.stdout).hookSpecificOutput.additionalContext
+      const diagnostic = JSON.parse(r.stderr.trim().split('\n').at(-1))
+      if (prompt === history) {
+        assert(injected.includes('本次未召回有效决定'))
+        assert(!injected.includes(history))
+        assert.equal(diagnostic.reminder, 'DECISION_UNVERIFIED')
+        check({ diagnostic }, 'model', [], host)
+      } else {
+        for (const line of pinned.value.context) assert(injected.includes(line))
+        assert(!injected.includes('本次未召回有效决定'))
+        check({ diagnostic }, 'model', pinned.value.context, host)
+      }
+    }
   }
   const snapshots = () => {
     const db = new DatabaseSync(join(app, 'events.sqlite'), { readOnly: true })

@@ -2,6 +2,9 @@
 
 ## 6.0.0-experimental.4 (development)
 
+- Retry R and index warmup against a fresh snapshot within the original binding. Keep a common deadline and bounded attempts.
+- Report structured failures and retries on demand. Keep decision reminders for empty historical queries separate from retrieved evidence.
+- Add isolated post-seal replay and local recovery ablations to the source checkout.
 - Recheck English and Chinese retrieval after weak lexical support. Use frozen E5, a bounded shortlist and the engine's active successor links. Keep explicit references and byte limits authoritative.
 - Retry transient W draft failures within a shared deadline. Require the same library, project and user store on every attempt. Preserve deferrals and fail closed on invalid responses.
 - Measure candidate entries and UTF-8 bytes at CLI and hook output. Separate client delivery, server emission and external acknowledgement. Keep persistent telemetry off by default.

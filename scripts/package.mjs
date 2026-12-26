@@ -146,10 +146,15 @@ for (const [name, pin] of Object.entries(pins)) {
         if (response) {
             const lines = response.context
             return lines.length ? { answer: { lines, output: hookProtocolOutput(request.host, request.event, lines) },
-                reasonCode: "HOOK_RECALL_ANSWERED" } : { answer: null, reasonCode: "HOOK_RECALL_NO_HITS" }
+                reasonCode: "HOOK_RECALL_ANSWERED" } : { answer: null, reasonCode: "HOOK_RECALL_NO_HITS",
+                ...request.emxReceipt?.notice(prompt, lines, response.perPromptBytes) }
         }
     }
     ` + guard)
+    const hookFailure = 'noteRecall(device, event, directory, typeof error?.reasonCode === "string" ? error.reasonCode : UNCODED_FAILURE, host, observation, versions);'
+    text = replaceOnce(text, hookFailure, 'emxReceipt?.failed();\n                ' + hookFailure)
+    const nativeMiss = 'answer: null,\n            reasonCode: "HOOK_RECALL_NO_HITS"'
+    text = replaceOnce(text, nativeMiss, nativeMiss + ',\n            ...projectId ? request.emxReceipt?.notice(prompt, lines, perPromptBytes) : {}')
     const prompt = 'const operation = () => promptRecallOutcome({'
     const begin = 'let outcome;\n            let observation;'
     text = replaceOnce(text, begin, begin + `
@@ -158,6 +163,8 @@ for (const [name, pin] of Object.entries(pins)) {
     text = replaceOnce(text, prompt, prompt + '\n                    emxReceipt, session: body.session_id,')
     const reminders = 'const reminders = await reminderLines();\n            if (reminders.length)'
     text = replaceOnce(text, reminders, `const reminders = await reminderLines();
+            if (outcome.reasonCode === "HOOK_RECALL_NO_HITS" && outcome.decisionReminder)
+                reminders.push(outcome.decisionReminder.message);
             if (outcome.reasonCode === "HOOK_RECALL_ANSWERED" || outcome.reasonCode === "HOOK_RECALL_NO_HITS")
                 await emxReceipt?.finish(outcome.answer?.lines ?? []);
             if (reminders.length)`)
@@ -170,13 +177,19 @@ for (const [name, pin] of Object.entries(pins)) {
     const start = 'const { authorityState, result, state, cards, scopeExcerptBytes, perPromptBytes, metadataOnly, languageAnswer } = await readRecallQuery(workspace, query, {'
     text = replaceOnce(text, start, `const bridge = await import('../emx/hosts/bridge.mjs').catch(() => null)
     const emxReceipt = values.view === 'preview' ? null : bridge?.beginDelivery('cli')
+    try {
     const response = await bridge?.cliAttempt(values, emxReceipt)
     if (response) {
-        io.write((0, index_js_1.canonicalJson)(response))
+        const warning = emxReceipt?.notice(query, response.context, response.perPromptBytes)
+        io.write((0, index_js_1.canonicalJson)(warning ? { ...response, ...warning } : response))
         await emxReceipt?.finish(response.context)
         return
     }
     ` + start)
+    const candidates = 'schemaVersion: "tcrn.recall-candidates.v1",\n            reasonCode: result.reasonCode,'
+    text = replaceOnce(text, candidates, candidates + `
+            ...values["project-id"] && cardStatus === "valid" && decisions === "valid" && governance === undefined
+                ? emxReceipt?.notice(query, context, perPromptBytes) : {},`)
     const nativeCandidates = 'userKnowledgeReasonCode: cards.stores.user.reasonCode\n        }));\n        return;\n    }\n    if (result.explanation !== undefined)'
     text = replaceOnce(text, nativeCandidates, nativeCandidates.replace('return;', 'await emxReceipt?.finish(context, result.indexed);\n        return;'))
     const agentOutput = 'requiredBytes: bytes\n        }));\n        return;\n    }\n    io.write((0, index_js_1.canonicalJson)({\n        schemaVersion: "tcrn.recall.v1"'
@@ -184,7 +197,7 @@ for (const [name, pin] of Object.entries(pins)) {
         await emxReceipt?.finish(withheld ? [] : context, result.indexed, withheld);
         return;`))
     const fullOutput = 'perPromptBytes,\n        context\n    }));\n}\nasync function runRecallCommand'
-    text = replaceOnce(text, fullOutput, fullOutput.replace('\n}', '\n    await emxReceipt?.finish(context, result.indexed);\n}'))
+    text = replaceOnce(text, fullOutput, fullOutput.replace('\n}', '\n    await emxReceipt?.finish(context, result.indexed);\n    } catch (error) { emxReceipt?.failed(); throw error }\n}'))
     const cli = 'async function runCliUnobserved(arguments_, io) {'
     text = replaceOnce(text, cli, cli + `
     if (arguments_.length === 1 && arguments_[0] === 'emx-codex-admission') {

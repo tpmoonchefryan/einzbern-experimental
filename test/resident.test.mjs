@@ -56,11 +56,11 @@ test('a moved binding or changed personal store invalidates the reply', async t 
   proof.user = await readUserCrestPath(device)
   const confirm = value => confirmScope(req, async () => value, resolved, proof, device)
   await confirm(original)
-  await assert.rejects(confirm({ ...original, libraryId: 'other' }), /snapshot_changed/)
+  await assert.rejects(confirm({ ...original, libraryId: 'other' }), /scope_mismatch/)
   await assert.rejects(confirm({ ...original, via: 'git-remote' }), /scope_mismatch/)
   await assert.rejects(confirm({ ...original, entry: { ...entry, projectId: 'q' } }), /scope_mismatch/)
   proof.user = device
-  await assert.rejects(confirm(original), /snapshot_changed/)
+  await assert.rejects(confirm(original), /scope_mismatch/)
 })
 
 test('only bounded regular Finder metadata is recognized', async t => {

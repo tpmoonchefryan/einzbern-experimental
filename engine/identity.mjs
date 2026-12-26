@@ -91,5 +91,6 @@ export async function confirmScope(request, resolveCurrent, binding, proof, devi
   const [current, user] = await Promise.all([bindingFor(request, resolveCurrent), readUserCrestPath(device)])
   requireValue(current.libraryId === binding.libraryId && current.libraryPath === binding.libraryPath &&
     current.entry.projectId === binding.entry.projectId && current.entry.projectPath === binding.entry.projectPath &&
-    proof.user === user && proof(), 'snapshot_changed')
+    proof.user === user, 'scope_mismatch')
+  requireValue(proof(), 'snapshot_changed')
 }
