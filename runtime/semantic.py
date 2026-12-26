@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-script evidence for frozen R only. No queries or source text on disk."""
+from difflib import SequenceMatcher
 import re
 
 import numpy as np
@@ -42,6 +43,25 @@ def language(text):
 
 def unit(vectors):
     return vectors / np.maximum(np.linalg.norm(vectors, axis=-1, keepdims=True), 1e-8)
+
+
+def shared_subject(left, right, side):
+    """Only a contiguous phrase already present in both short, plain texts."""
+    if left == right or max(len(left), len(right)) > 384:
+        return
+    token = HAN if side else re.compile(r"[A-Za-z]+")
+    allowed = r"[\u3400-\u4dbf\u4e00-\u9fff，。！：、\s]+" if side else r"[A-Za-z .,!?':\s-]+"
+    if not all(re.fullmatch(allowed, s) for s in (left, right)):
+        return
+    a, b = list(token.finditer(left)), list(token.finditer(right))
+    rows = [[m.group().casefold() for m in line] for line in (a, b)]
+    i, j, n = SequenceMatcher(None, *rows, autojunk=False).find_longest_match()
+    if n < (6 if side else 4):
+        return
+    phrase = left[a[i].start():a[i + n - 1].end()]
+    other = right[b[j].start():b[j + n - 1].end()]
+    if phrase.casefold() == other.casefold() and language(phrase) == side:
+        return phrase
 
 
 class CrossLanguage:
@@ -96,4 +116,26 @@ class CrossLanguage:
             # The JS policy must still verify that both records share a current decision.
             result[0]["pair_gap"] = round(float(dense[top[1]] - dense[top[2]]), 6)
             result[0]["pair_floor"] = round(float(dense[top[1]]), 6)
+        # A similar opening and a repeated topic can otherwise count twice.
+        # Summarize the shared text only. Links, eligibility, and the final
+        # decision belong to the engine. Do not emit text or retain a query.
+        if 3 <= len(result) == len(candidates):
+            by_ref = {row["ref"]: i for i, row in enumerate(candidates)}
+            pair = tuple(sorted(by_ref[item["ref"]] for item in result[:2]))
+            key = ("shared", *pair)
+            if key not in cache:
+                phrase = shared_subject(*(candidates[i]["text"] for i in pair), target)
+                cache[key] = None if not phrase else unit(encode([phrase])[0] - self.means[target])
+            shared = cache[key]
+            if shared is not None:
+                comparison = self.backgrounds[source] @ shared
+                best = max(float(dense[i]) for i in pair)
+                other = max(float(dense[i]) for i in range(len(candidates)) if i not in pair)
+                result[0]["subject"] = {
+                    "score": round(float(shared @ centered), 6),
+                    "lead": round(best - other, 6),
+                    "background_peak": round(float(max(forward.max(), comparison.max())), 6),
+                    "background_rms": round(float(max(.05, np.sqrt(max(np.mean(forward ** 2),
+                                                                        np.mean(comparison ** 2))))), 6),
+                }
         return result

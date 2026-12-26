@@ -3,6 +3,7 @@ import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
 import { semanticChoice } from './semantic.mjs'
+import { retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
 const advicePools = new WeakMap()
@@ -61,7 +62,18 @@ export async function decide(generation, runtime, req, start = performance.now()
   }
   if (read && mode === 'fusion' && !chosen.length && !hard.named.length && !hard.pins.length &&
       prediction.abstain && prediction.reason_code === 'NO_TERM_SUPPORT') {
-    const recovery = semanticChoice(prediction.cross_language, pool, hard.links, n)
+    const evidence = prediction.cross_language
+    let recovery = semanticChoice(evidence, pool, hard.links, n)
+    if (!recovery && !retry) {
+      const subject = retrievalSubject(query, evidence, pool)
+      if (subject && !generation.constraints(subject).named.length) {
+        requireValue(generation.valid(), 'snapshot_changed')
+        const next = await runtime.projected('R', scope, pool, subject, at, randomUUID(), [])
+        if (next.abstain && next.reason_code === 'NO_TERM_SUPPORT')
+          recovery = subjectChoice(evidence, next.cross_language, pool, hard.links, n)
+        retry = { abstain: next.abstain, elapsed_ms: next.elapsed_ms, mode: 'subject' }
+      }
+    }
     if (recovery) {
       chosen = recovery.refs
       focus = recovery.reason

@@ -20,6 +20,11 @@ function contrast(item, multiple, gap = 0) {
     item.score - item.background_peak >= gap
 }
 
+function supportedSubject(item) {
+  return (item.score >= .32 && contrast(item, 3.5, .12) && (item.lead >= .015 || item.score >= .42)) ||
+    (item.score >= .28 && contrast(item, 4.5, .15))
+}
+
 // A work item and its decision may use identical language. Count them as one
 // signal. Only a unique, explicitly related project card can support a weaker pair.
 function linkedChoice(evidence, pool, hits, links, slots) {
@@ -35,9 +40,12 @@ function linkedChoice(evidence, pool, hits, links, slots) {
   const card = localCard(pool, work)
   const cardSignal = card && hits.get(card.ref)
   const soleWork = !pool.some(c => c.kind === 'work' && c.status === 'valid' && c !== work)
+  const strong = first.score >= 0.47 ||
+    (first.score >= 0.35 && first.pair_floor >= 0.84 && first.pair_gap >= 0.025)
+  // A shared subject is a consistency check, never another vote. In
+  // particular a general-purpose card cannot rescue a weak topic match.
+  if (!strong && first.subject && !supportedSubject(first.subject)) return
   if (first.score >= 0.28 && second.score >= 0.24 && first.score - (third?.score ?? 0) >= 0.05) {
-    const strong = first.score >= 0.47 ||
-      (first.score >= 0.35 && first.pair_floor >= 0.84 && first.pair_gap >= 0.025)
     const corroborated = soleWork && cardSignal?.score >= 0.15 &&
       (contrast(first, 3.25) || contrast(second, 3.25) || (contrast(first, 3) && contrast(second, 3)))
     if (corroborated || strong) {
@@ -49,8 +57,15 @@ function linkedChoice(evidence, pool, hits, links, slots) {
 
   // Require the complete visible pool. A small shortlist taken from a larger
   // project cannot establish that a weaker work match is uncontested.
-  if (!soleWork || next.length !== 1 || work.ref !== first.ref || !cardSignal || !third ||
+  if (!soleWork || next.length !== 1 || !cardSignal || !third ||
       cardSignal.score < 0.10 || evidence.length !== pool.length || pool.some(c => c.scope === 'user')) return
+  if (first.subject?.score >= .34 && first.subject.lead >= .015 && contrast(first.subject, 3.5, .14) &&
+      first.score >= .24 && second.score >= .16 && second.score > third.score && first.score - third.score >= .07) {
+    const refs = [decision.ref, work.ref]
+    if (slots > 2 && cardSignal.score >= .15) refs.push(card.ref)
+    return { refs, reason: 'cross_language_subject' }
+  }
+  if (work.ref !== first.ref) return
   if (first.score <= second.score || first.score - third.score < 0.10 || second.score <= third.score) return
   if (!contrast(first, 3.25, 0.08) && !(contrast(first, 2.5, 0.05) && contrast(second, 2.5, 0.05))) return
   const refs = [decision.ref, work.ref]

@@ -13,6 +13,50 @@ spec.loader.exec_module(cpu)
 
 
 class AssistedScores(unittest.TestCase):
+    def test_subject_stays_inside_both_plain_texts(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        subject = semantic.shared_subject
+        topic = "the return date for borrowed instruments"
+        self.assertEqual(subject("Check " + topic, "Confirm " + topic + ".", 0), topic)
+        self.assertEqual(subject("核实手风琴归还时间", "手风琴归还时间已经商定。", 1), "手风琴归还时间")
+        for a, b, side in [
+            (topic, topic, 0), ("Check " + topic, "Confirm " + topic + " ID-23", 0),
+            ("Check " + topic, "Confirm " + topic + "_ref", 0), ("核实归还时间", "归还时间已经商定", 1),
+            ("check " + topic, "confirm " + topic + "a" * 420, 0), ("核实" + topic, "检查" + topic, 0),
+            ("Check the return date for a drum", "the return. Date for a drum", 0),
+        ]:
+            self.assertIsNone(subject(a, b, side))
+
+    def test_shared_topic_numeric_contrast_is_ephemeral_and_scoped(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        worker = semantic.CrossLanguage()
+        topic = "the procedure for replacing rental bicycle batteries"
+        rows = [{"status": "valid", "ref": str(i), "text": text} for i, text in enumerate([
+            "Review " + topic, "Confirm " + topic + ".", "The schedule for the annual design meeting"])]
+        seen = []
+
+        def encode(texts):
+            seen.extend(texts)
+            return np.array([[0., 1.] if "meeting" in text else [1., 0.] if topic in text else [0., 0.]
+                             for text in texts])
+
+        def run(cache):
+            return worker.evidence("租借的自行车电池更换流程", np.array([1., 0.]), np.array([.9, .8, .6]),
+                                   rows, encode, cache)
+        cache = {}
+        result = run(cache)
+        self.assertEqual(result[0]["subject"], dict(score=1., lead=.3, background_peak=0., background_rms=.05))
+        self.assertFalse(any("subject" in entry for entry in result[1:]))
+        self.assertNotIn(topic, repr(result))
+        self.assertEqual(result, run(cache))
+        self.assertEqual(seen.count(topic), 1)
+        run({})
+        self.assertEqual(seen.count(topic), 2)
+
     def test_reference_contrast_uses_fixed_anchors_and_current_scope_only(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
         semantic = importlib.util.module_from_spec(spec)

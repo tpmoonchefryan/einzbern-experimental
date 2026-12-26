@@ -91,6 +91,13 @@ export function validatePrediction(request, output, expectedBundle) {
         ((item.background_peak === undefined && item.background_rms === undefined) ||
           (Number.isFinite(item.background_peak) && Math.abs(item.background_peak) <= 1.000001 &&
            Number.isFinite(item.background_rms) && item.background_rms >= .05 && item.background_rms <= 1.000001)) &&
+        (item.subject === undefined || (i === 0 && evidence.length >= 3 && evidence.length === candidates.size &&
+          item.subject && Object.keys(item.subject).length === 4 &&
+          Number.isFinite(item.subject.score) && Math.abs(item.subject.score) <= 1.000001 &&
+          Number.isFinite(item.subject.lead) && Math.abs(item.subject.lead) <= 2.000002 &&
+          Number.isFinite(item.subject.background_peak) && Math.abs(item.subject.background_peak) <= 1.000001 &&
+          Number.isFinite(item.subject.background_rms) && item.subject.background_rms >= .05 &&
+          item.subject.background_rms <= 1.000001)) &&
         ((item.dense === undefined && item.gap === undefined) ||
           (i === 0 && Number.isFinite(item.dense) && Math.abs(item.dense) <= 1.000001 &&
             Number.isFinite(item.gap) && item.gap >= 0 && item.gap <= 2.000002)) &&
