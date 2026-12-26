@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { prepare } from '../engine/generation.mjs'
 import { decide } from '../policies/resident.mjs'
-import { semanticChoice } from '../policies/semantic.mjs'
+import { relatedNote, semanticChoice } from '../policies/semantic.mjs'
 import { retrievalSubject, subjectChoice } from '../policies/subject.mjs'
 import { validatePrediction } from '../runtime/contract.mjs'
 
@@ -75,6 +75,80 @@ test('focused retrieval needs two agreeing rankings and full background evidence
   assert(!check(original, focused.map(v => ({ ...v, background_rms: undefined }))))
   assert(!check(original, focused.map(v => ({ ...v, background_peak: .5 }))))
   assert(!subjectChoice(original, focused, all.slice(0, 8), new Map(), 3))
+})
+
+test('competition requires distinct verified groups to agree across all roles', () => {
+  const second = { ...pool[0], ref: 'work:two', key: 'PROJECT-WORK-2', title: '核对离开手续' }
+  const other = { ...pool[1], ref: 'minutes:two#D1' }
+  const note = { ...pool[2], ref: 'knowledge:two', title: '离开确认单 [PROJECT-WORK-2]' }
+  const visible = [pool[0], second, pool[1], other, pool[2], note, pool[3]]
+  const relationships = new Map([...graph, [second.ref, [other.ref]]])
+  const votes = (values = [.41, .37, .34, .28, .20, .18, .12]) =>
+    values.map((score, i) => ({ ref: visible[i].ref, score, background_peak: .15, background_rms: .09 }))
+      .sort((a, b) => b.score - a.score)
+  const compare = (r = votes(), p = visible, l = relationships, n = 3) => choose(r, p, l, n)
+  const win = compare()
+  assert.deepEqual(win, { refs: [active.ref, work.ref, card.ref], reason: 'cross_language_comparison' })
+  assert.deepEqual(compare(votes(), [...visible].reverse()), win)
+  assert.deepEqual(compare(votes(), visible, relationships, 2).refs, [active.ref, work.ref])
+  assert(!compare(votes(), visible, relationships, 1))
+  for (const values of [
+    [.41, .37, .28, .34, .20, .18, .12], [.41, .37, .34, .28, .18, .20, .12],
+    [.41, .39, .34, .32, .20, .18, .12], [.41, .37, .34, .28, .20, .18, .35],
+    [.41, .37, .34, .28, .20, .20, .12], [.30, .27, .24, .12, .18, .15, .10],
+  ]) assert(!compare(votes(values)))
+  assert(!compare(votes().slice(0, 6)))
+  assert(!compare(votes(), visible, graph))
+  assert(!compare(votes(), visible, new Map([...graph, [second.ref, [active.ref]]])))
+  assert(!compare(votes(), visible, new Map([...graph, [second.ref, [active.ref, other.ref]]])))
+  for (const invalid of [{ scope: 'user' }, { status: 'obsolete' },
+    { title: second.title + ' [PROJECT-WORK-2]' }])
+    assert(!compare(votes(), visible.map(r => r === note ? { ...r, ...invalid } : r)))
+})
+
+test('a unique project note can occupy an unused slot without displacing the first three', async () => {
+  const rows = [work, active, extra, card].map(v => ({ ref: v.ref }))
+  const top = rows.slice(0, 3).map(v => v.ref)
+  const choose = (p = pool, r = rows, s = top, l = graph) => relatedNote(p, r, s, l)
+  assert.equal(choose(), card.ref)
+  assert(!choose(pool, rows.slice(0, 3)))
+  assert(!choose(pool, rows, [...top].reverse()))
+  assert(!choose(pool, rows, top, new Map()))
+  assert(!choose(pool, rows, top, new Map([...graph, [card.ref, [extra.ref]]])))
+  for (const invalid of [{ scope: 'user' }, { title: 'Informal ' + work.key },
+    { title: 'Both [UNRELATED] [' + work.key + ']' }, { title: work.title + ' [' + work.key + ']' }])
+    assert(!choose(pool.map(r => r.kind === 'card' ? { ...r, ...invalid } : r)))
+  const runtime = { readPolicy: 'fusion', async projected() {
+    return { ranked: rows, abstain: false, reason_code: 'RANKED' }
+  } }
+  const gen = perPromptBytes => prepare({ pool: [...pool, old], header: { perPromptBytes, headEventHash: 'g' },
+    projectId: 'one', workspaceId: 'one' }, () => true)
+  const run = (limit, bytes) => decide(gen(bytes), runtime, { slot: 'R', query: topic, limit })
+  const standard = await run(3, 1600)
+  const open = await run(8, 1600)
+  const tight = await run(8, standard.result.bytes)
+  assert.equal(open.trace.model.selection, 'linked_project_note')
+  assert.deepEqual(open.result.refs, [...standard.result.refs, card.ref])
+  assert.deepEqual(tight.response.context, standard.response.context)
+  assert.equal(tight.result.bytes, standard.result.bytes)
+})
+
+test('a weaker project card requires two strong leaders separated from all other records', () => {
+  const votes = (rms = .06) => {
+    const result = scores(.37, .32, .13, .17)
+    result[2].background_rms = rms
+    return [result[1], result[0], result[3], result[2]].map((e, i) =>
+      ({ ...e, score: [.37,.32,.17,.13][i] }))
+  }
+  assert.deepEqual(choose(votes()), { refs: [active.ref, work.ref, card.ref], reason: 'cross_language_pair' })
+  assert(!choose(votes(.08)))
+  const weak = votes()
+  weak[1].background_peak = .24
+  assert(!choose(weak))
+  const close = votes()
+  close[2].score = .28
+  assert(!choose(close))
+  assert(!choose(votes(), pool, new Map()))
 })
 
 test('a second read reuses one verified generation and cannot override explicit successors or a source change', async () => {

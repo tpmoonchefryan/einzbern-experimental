@@ -14,6 +14,25 @@ function localCard(pool, work) {
   if (related.length === 1 && !repeatsWork(related[0], work)) return related[0]
 }
 
+// Preserve the complete ordinary top three. An optional fourth item must
+// already be next in rank, explicitly tagged, and attached to the same
+// winning work/decision pair. It cannot introduce another required link.
+export function relatedNote(pool, ranked, selected, links) {
+  if (pool.length > 12 || selected.length !== 3 || ranked.length !== pool.length ||
+      selected.some((ref, i) => ref !== ranked[i].ref)) return
+  const [a, b, third, fourth] = ranked.slice(0, 4).map(hit => pool.find(x => x.ref === hit.ref))
+  if (!a || !b || third?.kind !== 'minutes' || fourth?.kind !== 'card') return
+  const [work, decision] = a.kind === 'work' ? [a, b] : [b, a]
+  if (work.kind !== 'work' || decision.kind !== 'minutes' ||
+      [work, decision, third, fourth].some(r => r.status !== 'valid')) return
+  const next = links.get(work.ref)
+  if (next?.length !== 1 || next[0] !== decision.ref || links.has(fourth.ref) ||
+      pool.filter(x => x.kind === 'work' && x.key === work.key).length !== 1) return
+  if (localCard(pool, work) !== fourth ||
+      !fourth.title?.endsWith(' [' + work.key + ']') || fourth.title.indexOf('[') !== fourth.title.lastIndexOf('[')) return
+  return fourth.ref
+}
+
 function contrast(item, multiple, gap = 0) {
   return Number.isFinite(item.background_rms) && item.background_rms >= 0.05 &&
     Number.isFinite(item.background_peak) && item.score >= multiple * item.background_rms &&
@@ -23,6 +42,43 @@ function contrast(item, multiple, gap = 0) {
 function supportedSubject(item) {
   return (item.score >= .32 && contrast(item, 3.5, .12) && (item.lead >= .015 || item.score >= .42)) ||
     (item.score >= .28 && contrast(item, 4.5, .15))
+}
+
+// Several work items may describe related operations. A nearby work title
+// can outrank the matching decision. Compare like roles, using only explicit,
+// non-overlapping links from the engine. An extra, unaccounted card or a
+// competing free-standing decision makes this form of recovery ineligible.
+function linkedComparison(evidence, pool, hits, links, slots) {
+  if (slots < 2 || evidence.length !== pool.length || pool.length > 12 ||
+      !contrast(evidence[0], 3.5, .12) || evidence[0].score < .28) return
+  const work = pool.filter(r => r.kind === 'work')
+  if (work.length < 2 || new Set(work.map(w => w.key)).size !== work.length) return
+  const used = new Set(), groups = []
+  for (const row of work) {
+    const refs = links.get(row.ref)
+    if (refs?.length !== 1) return
+    const current = pool.find(r => r.ref === refs[0] && r.kind === 'minutes')
+    const card = localCard(pool, row)
+    if (!current || !card || used.has(current.ref) || used.has(card.ref)) return
+    used.add(row.ref)
+    used.add(current.ref)
+    used.add(card.ref)
+    groups.push([row, current, card].map(r => hits.get(r.ref)))
+  }
+  const best = groups.find(pair => pair[0] === evidence[0] || pair[1] === evidence[0])
+  if (!best) return
+  const [task, decision, note] = best
+  if (task.score < .24 || decision.score < .20 || note.score < .10) return
+  if (pool.some(r => !used.has(r.ref) && (r.kind !== 'minutes' ||
+      hits.get(r.ref).score >= Math.min(task.score, decision.score)))) return
+  for (const other of groups) {
+    if (best === other) continue
+    if (best.some((item, i) => item.score - other[i].score < .005) ||
+        (task.score + decision.score - other[0].score - other[1].score) / 2 < .025) return
+  }
+  const refs = [decision.ref, task.ref]
+  if (slots > 2 && note.score >= .15) refs.push(note.ref)
+  return { refs, reason: 'cross_language_comparison' }
 }
 
 // A work item and its decision may use identical language. Count them as one
@@ -59,6 +115,17 @@ function linkedChoice(evidence, pool, hits, links, slots) {
   // project cannot establish that a weaker work match is uncontested.
   if (!soleWork || next.length !== 1 || !cardSignal || !third ||
       cardSignal.score < 0.10 || evidence.length !== pool.length || pool.some(c => c.scope === 'user')) return
+  // Two tightly agreeing leaders can be well separated from every other
+  // result even when the linked card is a weak absolute match. Require
+  // independent contrast against the background for all three records.
+  if (first.score >= .28 && second.score >= .24 && second.score - third.score >= .10 &&
+      contrast(first, 3.5, .10) && contrast(second, 3.5, .10) &&
+      Number.isFinite(cardSignal.background_rms) && cardSignal.score >= 2 * cardSignal.background_rms &&
+      pool.filter(r => r.kind === 'card').length === 1) {
+    const refs = [decision.ref, work.ref]
+    if (slots > 2) refs.push(card.ref)
+    return { refs, reason: 'cross_language_pair' }
+  }
   if (first.subject?.score >= .34 && first.subject.lead >= .015 && contrast(first.subject, 3.5, .14) &&
       first.score >= .24 && second.score >= .16 && second.score > third.score && first.score - third.score >= .07) {
     const refs = [decision.ref, work.ref]
@@ -88,6 +155,8 @@ export function semanticChoice(evidence, pool, links, slots) {
   if (hits.size !== evidence.length || viable.length !== hits.size) return
   const linked = linkedChoice(evidence, pool, hits, links, slots)
   if (linked) return linked
+  const compared = linkedComparison(evidence, pool, hits, links, slots)
+  if (compared) return compared
   const agreement = first.score >= 0.35 && first.dense >= 0.84 && first.gap >= 0.025
   if ((first.score >= 0.47 || agreement) && first.score - (second?.score ?? 0) >= 0.07) {
     return { refs: [first.ref], reason: 'cross_language' }

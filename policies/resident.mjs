@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { fragmentOnly, semanticChoice } from './semantic.mjs'
+import { fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -43,6 +43,14 @@ export async function decide(generation, runtime, req, start = performance.now()
   let { chosen, focus } = focusRead
     ? assist(pool, query, ranked, ref => prediction.ranked.some(item => item.ref === ref))
     : { chosen: ranked }
+  if (read && mode === 'fusion' && !focus && !prediction.abstain && limit >= 4 &&
+      !hard.pins.length && !hard.named.length) {
+    const note = relatedNote(pool, prediction.ranked, chosen, hard.links)
+    if (note) {
+      chosen = [...chosen, note]
+      focus = 'linked_project_note'
+    }
+  }
   if (!read && kind === 'card') {
     const matched = new Set(prediction.matched_refs)
     chosen = ranked.filter(ref => matched.has(ref))
