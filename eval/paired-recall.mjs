@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// node eval/paired-recall.mjs <engine root> <verified model.json> <development|evaluation>
+// node eval/paired-recall.mjs <engine root> <verified model.json> <development|evaluation|neighbors|validation>
 // Reports engine packing only. Host delivery and actual use need independent observations.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const [src, cfg, split] = process.argv.slice(2)
-assert(['development', 'evaluation'].includes(split))
+assert(['development', 'evaluation', 'neighbors', 'validation'].includes(split))
 const load = path => import(pathToFileURL(resolve(src, path)))
 const { prepare } = await load('engine/generation.mjs')
 const { decide } = await load('policies/resident.mjs')
