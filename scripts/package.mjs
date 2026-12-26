@@ -13,7 +13,7 @@ import { consent } from '../traces/consent.mjs'
 
 const base = dirname(dirname(fileURLToPath(import.meta.url)))
 const { version, name } = JSON.parse(readFileSync(join(base, 'package.json')))
-if (process.argv[2] !== version || !/^5\.11\.2-experimental\.\d+$/.test(version)) throw Error('version')
+if (process.argv[2] !== version || !/^6\.0\.0-experimental\.[1-9]\d*$/.test(version)) throw Error('version')
 const portable = process.argv[3] === '--portable'
 const dest = portable ? resolve(process.argv[4]) : resolve(base, '.local', 'releases', version)
 const overlay = join(dest, 'emx')

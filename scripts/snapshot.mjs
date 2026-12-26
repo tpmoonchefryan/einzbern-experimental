@@ -27,7 +27,7 @@ async function preflight(scratch, projectRoot) {
   assert.equal(receipt.head, original.head)
   const engine = join(process.env.EINZBERN_HOME || join(homedir(), '.einzbern'), 'engine')
   const { version } = read(join(engine, 'current'))
-  assert.match(version, /^5\.11\.(1|2-experimental\.\d+)$/u)
+  assert.match(version, /^(?:5\.11\.(?:1|2-experimental\.\d+)|6\.0\.0-experimental\.[1-9]\d*)$/u)
   const tree = join(engine, version)
   const { sha256 } = await computeInstallTreeDigest(tree)
   const device = mkdtempDisposableSync(join(tmpdir(), 'emx-restore-check-'))

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 
 const root = join(homedir(), '.einzbern/engine')
 const { version } = JSON.parse(readFileSync(join(root, 'current')))
-assert.match(version, /^5\.11\.2-experimental\.\d+$/u)
+assert.match(version, /^6\.0\.0-experimental\.[1-9]\d*$/u)
 const { hosted } = await import(pathToFileURL(join(root, version, 'emx/hosts/bridge.mjs')))
 const cwd = process.cwd()
 const query = process.env.EMX_TEST_QUERY

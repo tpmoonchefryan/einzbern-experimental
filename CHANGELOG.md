@@ -1,8 +1,8 @@
 # Einzbern Experimental
 
-## 5.11.2-experimental.10
+## 6.0.0-experimental.1
 
-Unreleased candidate paired with Mana Orchestrate Experimental 5.11.2-experimental.10.
+First public prerelease of the 6.0 series, paired with Mana Orchestrate Experimental 6.0.0-experimental.1.
 
 - Rebuild the installation from pinned Einzbern and Mana Orchestrate 5.11.1 sources.
 - Keep the existing project memory format and rule-based fallback. Add an optional macOS resident inference service.

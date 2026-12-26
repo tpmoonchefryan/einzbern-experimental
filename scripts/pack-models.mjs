@@ -12,7 +12,7 @@ const [input, out, mode, ...extra] = process.argv.slice(2)
 assert(input && out && !extra.length && (!mode || mode === '--candidate'),
   'pack-models.mjs AUDITED_DIRECTORY OUTPUT [--candidate]')
 const version = '1.0.0'
-const release = '5.11.2-experimental.10'
+const release = '6.0.0-experimental.1'
 // Ship the notices with every copy, including an offline archive by itself.
 const source = name => name.startsWith('MODEL-') ?
   new URL('../distribution/models/' + name, import.meta.url) : join(input, name)

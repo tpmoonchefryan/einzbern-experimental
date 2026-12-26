@@ -1,6 +1,6 @@
 # 双仓分发与首次发行检查
 
-Einzbern Experimental 是唯一源码仓，Mana Orchestrate Experimental 是生成的分发仓。首次发行候选版本为 `5.11.2-experimental.10`。这份文档记录准备和验证操作。公开提交不会创建标签、签名、GitHub Release 或更改用户设备。
+Einzbern Experimental 是唯一源码仓，Mana Orchestrate Experimental 是生成的分发仓。首次公开预发行版本为 `6.0.0-experimental.1`。这份文档记录准备和验证操作。公开提交不会创建标签、签名、GitHub Release 或更改用户设备。
 
 ## 生成与验证
 

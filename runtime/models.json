@@ -1,7 +1,7 @@
 {
   "schemaVersion": "einzbern.models.v1",
   "version": "1.0.0",
-  "release": "5.11.2-experimental.10",
+  "release": "6.0.0-experimental.1",
   "file": "emx-models-v1.0.0.tar.zst",
   "bytes": 388350770,
   "sha256": "f0f8b9af8462d929c6d29a4bcf5da591154d8e723896202ba1cbfdac66bf44cd",

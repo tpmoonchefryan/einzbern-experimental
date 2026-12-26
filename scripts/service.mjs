@@ -89,7 +89,7 @@ async function rollback() {
 
 async function install(version, attached = false) {
   check(process.platform === 'darwin', 'launchd requires macOS')
-  check(/^5\.11\.2-experimental\.\d+$/.test(version), 'invalid version')
+  check(/^6\.0\.0-experimental\.[1-9]\d*$/.test(version), 'invalid version')
   check(current() === (attached ? version : '5.11.1') && !existsSync(receipt) && !existsSync(agent) && !loaded(), 'pre-existing installation')
   check(installedModels(device), 'models not installed')
   const release = attached ? read(join(repo, 'release.json')) : read(join(repo, '.local', version + '.json'))
