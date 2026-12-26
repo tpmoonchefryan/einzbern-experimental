@@ -18,7 +18,7 @@ function privatePath(path, socket) {
   return (socket ? st.isSocket() : st.isDirectory()) && st.uid === process.getuid() && (st.mode & 0o077) === 0
 }
 
-async function send(request, timeout = 900) {
+async function send(request, timeout = 900, build) {
   if (process.env.EINZBERN_HOME && process.env.EINZBERN_HOME !== join(homedir(), '.einzbern')) {
     throw Error('different_device')
   }
@@ -26,29 +26,56 @@ async function send(request, timeout = 900) {
   const id = randomUUID()
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)
-    let buffer = ''
+    let buffer = '', answered = false, done = false
+    let buildError, abandonTimer
     const timer = setTimeout(() => finish(Error('service_deadline')), timeout)
     const finish = (error, answer) => {
+      if (done) return
+      done = true
       clearTimeout(timer)
+      clearTimeout(abandonTimer)
       socket.destroy()
-      if (error) reject(error)
+      if (buildError || error) reject(buildError ?? error)
       else resolve(answer)
     }
+    const encode = frame => {
+      const message = JSON.stringify({ ...frame, version, id })
+      const mac = createHmac('sha256', readFileSync(join(directory, 'session-key'))).update(message).digest('hex')
+      return mac + message + '\n'
+    }
     socket.once('connect', () => {
-      try {
-        const message = JSON.stringify({ ...request, version, id })
-        const mac = createHmac('sha256', readFileSync(join(directory, 'session-key'))).update(message).digest('hex')
-        socket.write(mac + message + '\n')
-      } catch (err) { finish(err) }
+      try { socket.write(encode(build ? { ...request, inline: true } : request)) }
+      catch (err) { finish(err) }
     })
     socket.setEncoding('utf8')
-    socket.on('data', part => {
+    socket.on('data', async part => {
       buffer += part
       if (buffer.length > 1048576) return finish(Error('response_too_large'))
       if (!buffer.endsWith('\n')) return
       try {
         const msg = JSON.parse(buffer)
         if (msg.id !== id || msg.version !== version) return finish(Error('wrong_reply'))
+        if (buildError) return finish(buildError)
+        if (msg.error === 'need_projection' && msg.inline === true) {
+          if (!build || answered || msg.ok) return finish(Error('wrong_reply'))
+          answered = true
+          buffer = ''
+          // Keep the original connection and deadline, including the time
+          // spent validating the library. Never reuse an expired projection.
+          try {
+            const projection = await build()
+            if (!done) socket.write(encode({ projection }))
+          } catch (error) {
+            if (done || socket.destroyed) return finish(error)
+            // Let the service distinguish a verified source change from a
+            // dead builder before EOF wakes the rest of the group. Never
+            // replace our original error or extend the request deadline.
+            buildError = error
+            abandonTimer = setTimeout(() => finish(error), 250)
+            socket.write(encode({ abandon: true, changed: error.message === 'snapshot_changed' }))
+          }
+          return
+        }
         if (!msg.ok) {
           const err = Error(msg.error || 'wrong_reply')
           if (msg.error === 'need_projection') err.owner = id
@@ -103,18 +130,23 @@ async function requestOnce(request, resolveCurrent, allowPins, control) {
     await confirmScope(request, resolveCurrent, binding, proof, device)
     return generation
   }
+  async function build() {
+    const { publication } = await import('../engine/generation.mjs')
+    const projection = publication(await project())
+    control?.mark('publish')
+    control?.remaining()
+    return projection
+  }
   let reply
   try {
     if (allowPins && process.env.EMX_NATIVE_RECALL === '1') throw Error('rules_selected')
     try {
       control?.mark('request')
-      reply = await send(meta, limit(timeout))
+      reply = await send(meta, limit(timeout), meta.slot === 'W' ? build : undefined)
     } catch (error) {
       if (error.message !== 'need_projection') throw error
       try {
-        const { publication } = await import('../engine/generation.mjs')
-        const projection = publication(await project())
-        control?.mark('publish')
+        const projection = await build()
         reply = await send({ ...meta, projection }, limit(Math.max(timeout, 6500)))
       } catch (failure) {
         // Let other clients start fresh proofs immediately on a raced build.

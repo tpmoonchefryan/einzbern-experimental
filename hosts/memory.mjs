@@ -3,7 +3,7 @@ import { createServer } from 'node:net'
 import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { draftTickets, projectionGate } from './projections.mjs'
+import { continuation, draftTickets, projectionGate } from './projections.mjs'
 import { admission } from './admission.mjs'
 import { prepare } from '../engine/generation.mjs'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
@@ -184,7 +184,7 @@ async function handle(req, socket) {
     const current = projects.get(key)
     if (req.stale) drafts.cancel(current, req.stale, req.epoch)
     if (!current || current.epoch !== req.epoch || !current.valid()) {
-      const other = publishing.wait(key, req.epoch, req.id)
+      const other = publishing.wait(key, req.epoch, req.id, req.inline === true ? socket : undefined)
       if (other) {
         const result = await other
         requireValue(enabled(), 'inactive')
@@ -250,20 +250,21 @@ const server = createServer(socket => {
   socket.once('close', ticket.release)
   socket.on('error', () => socket.destroy())
   socket.setTimeout(65000, () => socket.destroy())
-  let raw = ''
+  let raw = '', pending
   socket.setEncoding('utf8')
   async function answer(chunk) {
-    if (!ticket.extend(chunk.length)) return socket.destroy()
+    if (!ticket.extend(Buffer.byteLength(chunk))) return socket.destroy()
     raw += chunk
     if (!chunk.includes('\n')) return
     socket.off('data', answer)
-    let id
+    let id, req
     try {
       const body = raw.slice(64, -1)
       const tag = createHmac('sha256', secret).update(body).digest()
       const got = Buffer.from(raw.slice(0, 64), 'hex')
       requireValue(got.length === 32 && timingSafeEqual(got, tag), 'invalid_sender')
-      const req = JSON.parse(body)
+      const frame = JSON.parse(body)
+      req = pending ? continuation(pending, frame) : frame
       id = req.id
       const { sent, ...result } = await handle(req, socket)
       if (socket.destroyed) return
@@ -271,6 +272,16 @@ const server = createServer(socket => {
       socket.end(line, () => sent?.(Buffer.byteLength(line)))
     } catch (error) {
       const miss = error.message === 'need_projection'
+      // Exactly one additional signed frame on the original connection.
+      // Admission counts both frames against the same ticket and size limit.
+      if (miss && !pending && !socket.destroyed && req?.slot === 'W' &&
+          req.inline === true && !req.projection && !req.abandon) {
+        pending = req
+        raw = ''
+        socket.on('data', answer)
+        socket.write(JSON.stringify({ id, version, error: 'need_projection', inline: true }) + '\n')
+        return
+      }
       if (!miss && telemetry) telemetry.stats.fallback++
       const code = miss ? 'need_projection' : failure(error)
       if (!socket.destroyed) socket.end(JSON.stringify({ id, version, error: code }) + '\n')

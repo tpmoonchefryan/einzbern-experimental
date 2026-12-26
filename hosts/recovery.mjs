@@ -12,6 +12,7 @@ const reasons = new Set([...transient, 'inactive', 'scope_mismatch', 'unsafe_sou
 const stages = new Set(['binding', 'inventory', 'request', 'projection', 'publish', 'verify', 'poll', 'backoff'])
 const delays = [25, 75, 200]
 const maxDraftAttempts = 16
+export const draftBudget = 60000
 
 export function safeReason(error) {
   const reason = error?.code ?? error?.message
@@ -21,7 +22,7 @@ export function safeReason(error) {
 // A retry must start at binding resolution, never with a saved projection.
 // Do not call this for commits, writes, T events or telemetry.
 export async function recover(slot, run, { pause = sleep, now = () => performance.now() } = {}) {
-  const budget = { R: 6500, warm: 3600000, W: 60000 }[slot]
+  const budget = { R: 6500, warm: 3600000, W: draftBudget }[slot]
   if (!Number.isFinite(budget)) throw Error('invalid_request')
   const started = now()
   const retries = [], retryDetails = []
