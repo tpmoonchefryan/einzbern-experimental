@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { local, runId, verifyFiles } from './antigravity.mjs'
+import { indexRevision, lock } from './model-state.mjs'
+import { verifyTree } from './model-files.mjs'
 import { modelInput, ReplayError, requireValue, validatePrediction } from './contract.mjs'
 
 const worker = fileURLToPath(new URL('./worker.py', import.meta.url))
@@ -16,7 +18,7 @@ const names = {
 const frozen = 'onnx_exports/' + names.frozen
 
 export function dependencies(profile) {
-  const files = ['src/infer_dplus_hybrid_onnx.py']
+  const files = []
   if (profile === 'timing') {
     const dir = 'bundles/T/prod_v1_events_mlp_znorm/'
     return files.concat(dir + 'bundle_config.json', dir + 'events_mlp_numpy.npz')
@@ -48,22 +50,25 @@ export class Resident {
   #closed = false
   #prepared
 
-  constructor(run, { cache = ':memory:', timeoutMs = 60000 } = {}) {
+  constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock } = {}) {
     this.run = run && resolve(run)
     this.cache = cache
+    this.python = python
+    this.selected = selected
     this.timeoutMs = timeoutMs
   }
 
   model(slot, mode, { scope = 'fixture', version } = {}) {
     const profile = chooseProfile(slot, mode, version)
     requireValue(['lora', 'hybrid', 'frozen'].includes(mode), 'invalid_model_mode')
-    const bundle = runId + '_' + names[profile].replace('__', '_') + '__' + (slot === 'T' ? 'events' : mode)
+    requireValue(!this.python || profile !== 'r2', 'unavailable_profile')
+    const bundle = (this.python ? 'emx-' + this.selected.version : runId) + '_' + names[profile].replace('__', '_') + '__' + (slot === 'T' ? 'events' : mode)
     return {
       bundle_id: bundle, mode: slot === 'T' ? 'events' : mode, profile,
       infer: request => {
         requireValue(request.slot === slot, 'request_mismatch')
         const clean = modelInput(request)
-        const call = () => this.#send({ id: randomUUID(), request: clean, revision: runId, profile,
+        const call = () => this.#send({ id: randomUUID(), request: clean, revision: this.python ? indexRevision(slot, this.selected) : runId, profile,
           bundle, mode, scope })
         const result = this.#tail.then(call)
         this.#tail = result.catch(() => {})
@@ -82,7 +87,7 @@ export class Resident {
       const generation = hit ? old.generation : randomUUID()
       const row = { slot, trace_id: traceId, input_text: query, as_of: at }
       const request = hit ? row : modelInput({ ...row, candidates })
-      const result = await this.#send({ id: randomUUID(), revision: runId, profile: model.profile,
+      const result = await this.#send({ id: randomUUID(), revision: this.python ? indexRevision(slot, this.selected) : runId, profile: model.profile,
         bundle: model.bundle_id, request, scope, mode: 'lora', generation, skip })
       this.#prepared = { slot, scope, candidates, generation }
       const omit = new Set(skip)
@@ -108,7 +113,10 @@ export class Resident {
     requireValue(!this.#closed, 'runtime_closed')
     requireValue(this.run, 'missing_run')
     try {
-      if (!this.#verified.has(message.profile)) {
+      if (this.python && !this.#verified.has('public')) {
+        await verifyTree(this.run, this.selected)
+        this.#verified.add('public')
+      } else if (!this.python && !this.#verified.has(message.profile)) {
         await verifyFiles(this.run, dependencies(message.profile))
         this.#verified.add(message.profile)
       }
@@ -126,8 +134,10 @@ export class Resident {
   }
 
   #start() {
-    mkdirSync(local, { recursive: true, mode: 0o700 })
-    const child = spawn(join(local, 'cpu/bin/python'), ['-I', '-B', '-u', worker, this.cache], {
+    if (!this.python) mkdirSync(local, { recursive: true, mode: 0o700 })
+    const args = ['-I', '-B', '-u', worker, this.cache]
+    if (this.python) args.push('--release')
+    const child = spawn(this.python || join(local, 'cpu/bin/python'), args, {
       cwd: this.run, stdio: ['pipe', 'pipe', 'ignore'],
       env: { HOME: local, HF_HUB_OFFLINE: '1', TOKENIZERS_PARALLELISM: 'false' },
     })

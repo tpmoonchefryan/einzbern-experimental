@@ -65,7 +65,7 @@ jobs:
           node skill/mana-orchestrate-experimental/scripts/create-skill-archive.mjs --output "../packages/mana-orchestrate-experimental-$VERSION.json"
           cp ../dependencies/dependency-materialization.json ../packages/
           tar -C ../dependencies -czf ../packages/dependencies.tar.gz dependency-materialization.json store
-      - name: Check annotated tag objects and both commits
+      - name: Check paired tags and bind the audited model manifest
         working-directory: engine
         env:
           GH_TOKEN: ${{ github.token }}

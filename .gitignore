@@ -26,3 +26,8 @@ __pycache__/
 *.tar.gz
 *.dylib
 *.bundle
+
+# Model release payloads and resumable downloads
+*.tar.zst
+*.part
+*.whl

@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { materializeCopy } from '../engine/recovery.mjs'
 import { bindingFor } from '../engine/identity.mjs'
+import { installedModels } from '../runtime/model-state.mjs'
 import { runId } from '../runtime/antigravity.mjs'
 
 process.umask(0o077)
@@ -47,7 +48,14 @@ let service
 try {
   mkdirSync(target, { recursive: true, mode: 0o700 })
   mkdirSync(work)
-  for (const name of [runId, 'cpu']) symlinkSync(join(source, name), join(target, name))
+  const distributed = installedModels(join(homedir(), '.einzbern'))
+  if (distributed && existsSync(join(tree, 'emx/runtime/models.json'))) {
+    for (const name of ['models', distributed.env.split('/').at(-1)]) {
+      symlinkSync(join(source, name), join(target, name))
+    }
+  } else {
+    for (const name of [runId, 'cpu']) symlinkSync(join(source, name), join(target, name))
+  }
   materializeCopy(join(backup, 'Ether'), library, data(manifest))
   assert.equal(call('engine-update', '--from', tree, '--version', active.version,
     '--sha256', active.digest, '--at', at()).current.version, active.version)

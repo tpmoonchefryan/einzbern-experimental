@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "einzbern.models.v1",
+  "version": "1.0.0",
+  "release": "5.11.2-experimental.10",
+  "file": "emx-models-v1.0.0.tar.zst",
+  "bytes": 388350770,
+  "sha256": "f0f8b9af8462d929c6d29a4bcf5da591154d8e723896202ba1cbfdac66bf44cd",
+  "expanded": 852704672,
+  "files": [
+    {
+      "name": "frozen.onnx",
+      "bytes": 278268005,
+      "sha256": "0cf2bb60ca47c6a202ba74f1761ab8cc04f3b8c0a96de91422b2a9f2d13d1781"
+    },
+    {
+      "name": "r.onnx",
+      "bytes": 278268014,
+      "sha256": "1eddb9aa3e17710ca21652e552eb4a798894402ae563d09ba12230cc774e858d"
+    },
+    {
+      "name": "w.onnx",
+      "bytes": 278268014,
+      "sha256": "41ca67fbbff772948e2d8c84baca8cf9cd66328b559ef2335da683c683122b65"
+    },
+    {
+      "name": "tokenizer.json",
+      "bytes": 17082735,
+      "sha256": "6040ba36e3e2f7b2fa6ae076b69d024a08666bea4c345105a32e542900fcc7e7"
+    },
+    {
+      "name": "r.npz",
+      "bytes": 399502,
+      "sha256": "0edb4b7a27a298645ae5c48308f7235978156f7eeb0388c64f0044e0f40cb469"
+    },
+    {
+      "name": "w.npz",
+      "bytes": 399502,
+      "sha256": "f49a4bda532b2072a787163c93f0d1b4b5385da842cdccfa885c1656f73740bd"
+    },
+    {
+      "name": "t.npz",
+      "bytes": 2554,
+      "sha256": "38cc7cea2d4e00a7f390a2d77da5c712ca534b86f662eae028a2b243d957eee3"
+    },
+    {
+      "name": "config.json",
+      "bytes": 547,
+      "sha256": "785f7e5cc9e9d923810216e40de87ab2aa01b4f6ac75858d07d4fdeea4a04d66"
+    },
+    {
+      "name": "MODEL-LICENSES.txt",
+      "bytes": 13604,
+      "sha256": "f7ecd33ded14f5b321f6d4419ebc070bfa8fc695e3ef0381c1a33581566065aa"
+    },
+    {
+      "name": "MODEL-CARD.md",
+      "bytes": 2195,
+      "sha256": "2b8a47627e214852cc2c3d3bb7ad95fb614379ecd8bb54d69fe31ac3b9e02ed5"
+    }
+  ]
+}

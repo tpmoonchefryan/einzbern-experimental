@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { requiresOfficialSignature, verifyImmutableRelease, verifyOfficial } from "../../skill/mana-orchestrate-experimental/scripts/install.mjs";
-import { archiveNames, assemble, checkApproval, checkAssets, checkTag, digest, names, owner, releaseAssets, releaseProofPath, subjectNames } from "./statement.mjs";
+import { modelDigests, modelInputs, archiveNames, assemble, checkApproval, checkAssets, checkTag, digest, names, owner, releaseAssets, releaseProofPath, subjectNames } from "./statement.mjs";
 
 const [mode, directory, proof] = process.argv.slice(2);
 const dir = resolve(directory);
@@ -48,6 +48,7 @@ function tag(repo, sha) {
 }
 
 if (mode === "assemble") {
+  modelInputs(dir);
   const helperCommit = head("../helper");
   const statement = assemble({ version, commit, helperCommit, tagOid: tag(names[0], commit),
     helperTagOid: tag(names[1], helperCommit), lock: "distribution/pnpm-lock.yaml", dir,
@@ -57,6 +58,7 @@ if (mode === "assemble") {
 } else {
   assert.ok(["seal", "review", "stage", "publish"].includes(mode));
   const statement = json(record);
+  for (const [key, hash] of Object.entries(modelDigests(dir))) assert.equal(statement[key], hash);
   assert.equal(statement.commit, commit);
   assert.equal(statement.version, version);
   assert.equal(statement.lockSha256, digest("distribution/pnpm-lock.yaml"));
@@ -90,6 +92,7 @@ if (mode === "assemble") {
       console.log("## " + statement.tag + " signed for local delivery\n");
       console.log("Engine " + commit + " and helper " + statement.helperCommit + "\n");
       console.log("~~~\n" + sums() + "~~~");
+      console.log("External model SHA-256 bound by this signed manifest is " + statement.modelSha256);
     }
   }
 }
@@ -97,11 +100,14 @@ if (mode === "assemble") {
 async function deliver(statement) {
   const drafts = [];
   const inventories = releaseAssets(statement, readFileSync(join(dir, e + ".sha256")), readFileSync(receipt));
+  // Check the locally supplied external model and all other assets before the first write.
+  for (const assets of inventories) {
+    for (const [file, hash] of Object.entries(assets)) assert.equal(digest(join(dir, file)), hash);
+  }
   for (const repo of names) {
     const engine = repo === names[0];
     const assets = inventories[names.indexOf(repo)];
     const files = Object.keys(assets);
-    for (const file of files) assert.equal(digest(join(dir, file)), assets[file]);
     const initial = engine ? { [e]: assets[e], [e + ".sha256"]: assets[e + ".sha256"] } : {};
     const matches = api(repo, "releases?per_page=100", ["--paginate", "--slurp"]).flat().filter(item => item.tag_name === statement.tag);
     assert.equal(matches.length, 1);

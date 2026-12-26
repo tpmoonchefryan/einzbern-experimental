@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { planOpenCodePlugin, applyOpenCodePlugin } from '../.baselines/einzbern/dist/build/packages/core/src/opencode-host.js'
 import { computeInstallTreeDigest } from '../.baselines/einzbern/dist/build/packages/core/src/install-tree-digest.js'
+import { installedModels } from '../runtime/model-state.mjs'
 import { configureProfiles, restoreProfiles } from './dsh.mjs'
 
 process.umask(0o077)
@@ -90,7 +91,7 @@ async function install(version, attached = false) {
   check(process.platform === 'darwin', 'launchd requires macOS')
   check(/^5\.11\.2-experimental\.\d+$/.test(version), 'invalid version')
   check(current() === (attached ? version : '5.11.1') && !existsSync(receipt) && !existsSync(agent) && !loaded(), 'pre-existing installation')
-  check(existsSync(join(app, 'cpu/bin/python')) && existsSync(join(app, '20261223T222914Z/SHA256SUMS')), 'models not installed')
+  check(installedModels(device), 'models not installed')
   const release = attached ? read(join(repo, 'release.json')) : read(join(repo, '.local', version + '.json'))
   if (attached) {
     const installed = join(device, 'engine', version)

@@ -2,7 +2,10 @@
 // Adapted from Einzbern 5.11.1 for its isolated Experimental channel.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { copyFileSync, constants, readFileSync, writeFileSync } from "node:fs";
+import { lock, manifest, manifestSha256 } from "../../runtime/model-state.mjs";
+import { prefix } from "../../runtime/model-files.mjs";
+import { MODEL_VERSION } from "../../skill/mana-orchestrate-experimental/scripts/install.mjs";
 import { join } from "node:path";
 
 export const names = ["einzbern-experimental", "mana-orchestrate-experimental"];
@@ -11,7 +14,45 @@ const ids = ["1512085825", "1512085879"];
 export const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 export const digest = path => sha(readFileSync(path));
 export const archiveNames = version => [`einzbern-experimental-${version}.tar.gz`, `mana-orchestrate-experimental-${version}.json`];
-export const subjectNames = version => ["release-inputs.json", ...archiveNames(version), "dependency-materialization.json", "dependencies.tar.gz"];
+assert.equal(MODEL_VERSION, lock.version);
+const modelName = prefix(lock.version);
+const modelManifest = modelName + ".manifest.json";
+const modelSum = modelName + ".sha256";
+const checksum = lock.sha256 + "  " + lock.file + "\n";
+const metadata = ["MODEL-CARD.md", "MODEL-LICENSES.txt"];
+export const subjectNames = version => ["release-inputs.json", ...archiveNames(version), "dependency-materialization.json",
+  "dependencies.tar.gz", modelManifest, ...metadata];
+
+// Actions builds the engine and signs the reviewed model lock, including the
+// external archive digest. The weights never need to enter Git or an Actions job.
+export function modelInputs(dir) {
+  writeFileSync(join(dir, modelManifest), manifest, { flag: "wx" });
+  writeFileSync(join(dir, modelSum), checksum, { flag: "wx" });
+  for (const file of metadata) copyFileSync(new URL("../../distribution/models/" + file, import.meta.url),
+    join(dir, file), constants.COPYFILE_EXCL);
+}
+
+export function modelDigests(dir) {
+  assert.equal(digest(join(dir, modelManifest)), manifestSha256);
+  assert.equal(readFileSync(join(dir, modelSum), "utf8"), checksum);
+  for (const file of metadata) {
+    const hash = digest(join(dir, file));
+    assert.equal(hash, digest(new URL("../../distribution/models/" + file, import.meta.url)));
+    assert.equal(hash, lock.files.find(item => item.name === file).sha256);
+  }
+  return { modelSha256: lock.sha256, modelManifestSha256: manifestSha256,
+    modelCardSha256: digest(join(dir, metadata[0])), modelLicensesSha256: digest(join(dir, metadata[1])) };
+}
+
+export function modelAssets(statement) {
+  assert.equal(statement.modelSha256, lock.sha256);
+  assert.equal(statement.modelManifestSha256, manifestSha256);
+  return {
+    ...(statement.version === lock.release ? { [lock.file]: lock.sha256 } : {}),
+    [modelManifest]: manifestSha256, [modelSum]: sha(checksum),
+    [metadata[0]]: statement.modelCardSha256, [metadata[1]]: statement.modelLicensesSha256,
+  };
+}
 
 export function releaseProofPath(oid) {
   assert.match(oid, /^[a-f0-9]{40}$/u);
@@ -26,7 +67,7 @@ export function releaseAssets(statement, checksum, receipt) {
     [engine + ".sig.json"]: sha(receipt),
   };
   return [{
-    ...shared, [engine]: statement.engineSha256, [engine + ".sha256"]: sha(checksum),
+    ...shared, ...modelAssets(statement), [engine]: statement.engineSha256, [engine + ".sha256"]: sha(checksum),
     "dependency-materialization.json": statement.manifestSha256, "dependencies.tar.gz": statement.dependenciesSha256,
   }, shared];
 }
@@ -65,9 +106,10 @@ export function assemble({ version, commit, helperCommit, tagOid, helperTagOid, 
   assert.equal(helper.source.renderVersion, version);
   assert.equal(helper.archiveSha256, skillSha256);
   assert.equal(readFileSync(join(dir, e + ".sha256"), "utf8"), engineSha256 + "  " + e + "\n");
-  return { schemaVersion: "tcrn.github-release.v2", version, repositoryId: ids[0], helperRepositoryId: ids[1],
+  return { schemaVersion: "einzbern.experimental-release.v3", version, repositoryId: ids[0], helperRepositoryId: ids[1],
     commit, helperCommit, tag: "v" + version, tagOid, helperTagOid, lockSha256, manifestSha256, engineSha256,
-    skillSha256, installTreeDigest: engine.installTreeDigest, dependenciesSha256: digest(join(dir, "dependencies.tar.gz")) };
+    skillSha256, installTreeDigest: engine.installTreeDigest, dependenciesSha256: digest(join(dir, "dependencies.tar.gz")),
+    ...modelDigests(dir) };
 }
 
 export function checkAssets(release, expected, draft) {

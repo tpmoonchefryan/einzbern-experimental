@@ -1,6 +1,6 @@
 # 常驻服务与回切
 
-Einzbern Experimental 可直接用规则召回。常驻模型是可选组件。本轮公开源码包括推理代码、测试和校验契约，不包含训练交付物、模型权重、个人库或索引。没有匹配模型包时请使用规则路径，不启动服务。
+Einzbern Experimental 可直接用规则召回。常驻模型是可选组件。本轮公开源码包括推理代码、测试和校验契约，不包含训练交付物、模型权重、个人库或索引。通过配套 Mana 安装时默认下载和校验独立模型包。没有匹配模型包时请使用规则路径，不启动服务。
 
 ## 检查设备
 
@@ -16,19 +16,15 @@ node "$engine" doctor --project "$PWD"
 
 ## 可选的 macOS 服务
 
-以下仅适用于默认设备目录、已安装的匹配版本、已授权的完整 CPU 模型交付物和 Node.js 24.16.0。模型目录必须匹配源码锁定的 SHA256SUMS，包含已核验的 Python 推理脚本。使用专门的测试设备时不应接管日用的登录启动项。安装依赖前检查网络和宿主授权。
+以下仅适用于默认设备目录和已安装的匹配版本。模型由 Mana 随引擎获取，推理代码由已校验的引擎提供。使用专门的测试设备时不应接管日用的登录启动项。
 
 ```sh
 runtime="$HOME/.einzbern/engine/5.11.2-experimental.10/emx"
-state="$HOME/.local/share/emx"
-umask 077
-mkdir -p "$state"
-uv venv --python 3.11 "$state/cpu"
-uv pip install --python "$state/cpu/bin/python" -r "$runtime/runtime/requirements.txt"
-EMX_RUN="$VERIFIED_MODEL_DIRECTORY" node "$runtime/scripts/models.mjs"
+node "$runtime/scripts/models.mjs" status
+node "$runtime/scripts/models.mjs" verify
 ```
 
-若该环境已存在，请先核验并复用。执行 `node "$runtime/scripts/service.mjs" attach` 会注册当前用户的登录启动项并检查受支持的宿主。服务使用私有 Unix socket。在安装 OpenCode 插件或调整 DSH 超时之前，先核对用户选择。DSH 默认检查 web，其他已选配置可以通过 `EMX_DSH_PROFILES` 传入逗号分隔的配置名。不会覆盖已有用户设置。
+状态应包含 `installed: true` 和当前模型版本。核验会加载模型，使用合成输入检查 R、W、T。常驻服务与登录启动需要单独授权。执行 `node "$runtime/scripts/service.mjs" attach` 会注册当前用户的登录启动项并检查受支持的宿主。服务使用私有 Unix socket。在安装 OpenCode 插件或调整 DSH 超时之前，先核对用户选择。DSH 默认检查 web，其他已选配置可以通过 `EMX_DSH_PROFILES` 传入逗号分隔的配置名。不会覆盖已有用户设置。
 
 开发者如需复核真实宿主，可在本地指定 `EMX_TEST_QUERY`、`EMX_TEST_WORK` 和 `EMX_TEST_SUCCESSOR`，分别传入注册项目中的测试查询、工单引用和有效后继引用，再从该项目运行源码仓的 `eval/hosts-installed.mjs`。该脚本需要对应宿主已安装，不会自动安装宿主。只需测量热查询时可用 `eval/hot.mjs`。请勿将真实值写入源码。
 
@@ -38,6 +34,10 @@ node "$engine" emx-telemetry status
 ```
 
 服务应返回 `ready` 和 `enabled`，新设备的 `telemetry` 应为 false。网络驱动器上的记忆由已授权的前台引擎读取并复核。后台进程不会主动扫描用户的云端盘。诊断输出可能包含设备信息，请勿公开。
+
+## 独立切换模型
+
+先卸载当前登录服务，再执行 `node "$runtime/scripts/models.mjs" rollback`。第一版没有历史公开模型，回切至规则模式。执行 `node "$runtime/scripts/models.mjs" use 1.0.0` 可在核验后重新启用缓存。只有当前发行引擎列出的兼容版本可以切换。切回规则模式不删除旧模型或向量索引。需要常驻服务时重新执行已授权的 attach。
 
 ## 回切
 

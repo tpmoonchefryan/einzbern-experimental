@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Local embedding, scoring and event transforms from the reviewed CPU export."""
+import math
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import onnxruntime as ort
+from tokenizers import Tokenizer
+
+T_INV = {0: "now", 1: "later", 2: "silent"}
+
+TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]")
+SYM_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_./:-]{2,}|`[^`]{2,}`")
+
+
+def gelu(x: np.ndarray) -> np.ndarray:
+    return 0.5 * x * (1.0 + np.vectorize(math.erf)(x / math.sqrt(2.0)))
+
+
+def relu(x: np.ndarray) -> np.ndarray:
+    return np.maximum(x, 0.0)
+
+
+def sigmoid(x: float) -> float:
+    return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, float(x)))))
+
+
+def softmax(x: np.ndarray) -> np.ndarray:
+    z = x - np.max(x)
+    e = np.exp(z)
+    return e / np.sum(e)
+
+
+def _z_norm(arr: np.ndarray) -> np.ndarray:
+    if len(arr) <= 1:
+        return np.zeros_like(arr, dtype=np.float64)
+    return (arr - float(arr.mean())) / max(float(arr.std()), 1e-6)
+
+
+def tokenize_bilingual(text: str) -> list[str]:
+    raw = TOKEN_RE.findall((text or "").lower())
+    toks: list[str] = []
+    cjk: list[str] = []
+    for t in raw:
+        if len(t) == 1 and "\u4e00" <= t <= "\u9fff":
+            cjk.append(t)
+            toks.append(t)
+        else:
+            for i in range(len(cjk) - 1):
+                toks.append(cjk[i] + cjk[i + 1])
+            cjk = []
+            if len(t) >= 2:
+                toks.append(t)
+    for i in range(len(cjk) - 1):
+        toks.append(cjk[i] + cjk[i + 1])
+    return toks
+
+
+def extract_symbols(text: str) -> set[str]:
+    return {m.group(0).strip("`").lower() for m in SYM_RE.finditer(text or "")}
+
+
+def lexical_scores_raw(sample: dict[str, Any]) -> np.ndarray:
+    q_toks = Counter(tokenize_bilingual(sample.get("input_text", "")))
+    cands = sample.get("candidates", [])
+    if not cands or not q_toks:
+        return np.zeros(len(cands), dtype=np.float64)
+    df: Counter[str] = Counter()
+    cand_tfs: list[Counter[str]] = []
+    for c in cands:
+        tf = Counter(tokenize_bilingual(c.get("text", "")))
+        cand_tfs.append(tf)
+        for tok in tf:
+            df[tok] += 1
+    n_cands = len(cands)
+    scores = np.zeros(n_cands, dtype=np.float64)
+    for idx, tf in enumerate(cand_tfs):
+        sc = 0.0
+        for tok in q_toks:
+            if tok in tf:
+                idf = math.log(1.0 + (n_cands - df[tok] + 0.5) / (df[tok] + 0.5))
+                sc += idf * min(tf[tok], 3) * (1.5 if len(tok) >= 2 else 0.4)
+        scores[idx] = sc
+    return scores
+
+
+def make_session(onnx_path: Path, threads: int) -> ort.InferenceSession:
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    opts.intra_op_num_threads = threads
+    opts.inter_op_num_threads = 1
+    return ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
+
+
+def encode_onnx(sess: ort.InferenceSession, tok: Tokenizer, texts: list[str], max_len: int) -> np.ndarray:
+    tok.enable_truncation(max_length=max_len)
+    pad_id = tok.token_to_id("<pad>")
+    if pad_id is None:
+        pad_id = tok.token_to_id("[PAD]") or 0
+    tok.enable_padding(pad_id=pad_id)
+    encs = tok.encode_batch(texts)
+    input_ids = np.array([e.ids for e in encs], dtype=np.int64)
+    attention_mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+    return sess.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})[0].astype(np.float32)
+
+
+def extract_t_event_vec(ef: dict[str, Any] | None, mask_host: bool = False) -> np.ndarray:
+    ef = ef or {}
+    host = str(ef.get("host") or "")
+    return np.array([
+        min(float(ef.get("turn_idx", 0)) / 50.0, 2.0),
+        min(float(ef.get("turns_since_last_recall", 10)) / 20.0, 2.0),
+        1.0 if ef.get("prev_tool_error") else 0.0,
+        min(float(ef.get("error_streak", 0)) / 5.0, 2.0),
+        min(float(ef.get("already_shown_count", 0)) / 10.0, 2.0),
+        1.0 if ef.get("has_recall_output") else 0.0,
+        min(float(ef.get("new_min_ids_in_output", 0)) / 5.0, 2.0),
+        0.0 if mask_host else (1.0 if "claude" in host.lower() else 0.0),
+    ], dtype=np.float32)
+
+
+def _cjk_ratio(text: str) -> float:
+    s = text or ""
+    if not s:
+        return 0.0
+    cjk = sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff")
+    alpha = sum(1 for ch in s if ch.isascii() and ch.isalpha())
+    denom = cjk + alpha
+    return (cjk / denom) if denom > 0 else 0.0

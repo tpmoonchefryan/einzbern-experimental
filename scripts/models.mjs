@@ -1,28 +1,32 @@
-import { copyFileSync, constants, mkdirSync, existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+// SPDX-License-Identifier: Apache-2.0
+// Offline model selection is independent of the engine pointer. Changing an
+// active deployment requires detaching it first, just like an engine update.
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dependencies } from '../runtime/resident.mjs'
-import { local, runId, verifyFiles } from '../runtime/antigravity.mjs'
+import { join, resolve } from 'node:path'
+import { compatible, installedModels, modelState, select, selection } from '../runtime/model-state.mjs'
+import { smoke } from '../runtime/install-models.mjs'
+import { verifyTree } from '../runtime/model-files.mjs'
 
-process.umask(0o077)
-const state = join(homedir(), '.local/share/emx')
-const target = join(state, runId)
-const files = [...new Set(['r1', 'w1', 'timing'].flatMap(dependencies))]
-const run = process.env.EMX_RUN
-await verifyFiles(run, files)
-for (const file of ['SHA256SUMS', ...files]) {
-  const to = join(target, file)
-  mkdirSync(dirname(to), { recursive: true, mode: 0o700 })
-  if (!existsSync(to)) copyFileSync(join(run, file), to, constants.COPYFILE_EXCL)
-}
-await verifyFiles(target, files)
-if (!existsSync(join(state, 'index.sqlite')) && existsSync(join(local, 'index.sqlite'))) {
-  const { DatabaseSync, backup } = await import('node:sqlite')
-  const source = new DatabaseSync(join(local, 'index.sqlite'), { readOnly: true })
-  try {
-    await backup(source, join(state, 'index.sqlite'))
-  } finally {
-    source.close()
+const [command = 'status', version, ...extra] = process.argv.slice(2)
+assert(['status', 'verify', 'use', 'rollback'].includes(command) &&
+  (command === 'use') === Boolean(version) && !extra.length, 'status | verify | use VERSION | rollback')
+const home = resolve(process.env.EINZBERN_HOME || join(homedir(), '.einzbern'))
+const current = selection(home)
+if (command === 'status') {
+  console.log(JSON.stringify({ ...current, installed: !!installedModels(home) }))
+} else {
+  const next = command === 'rollback' ? current.previous : version ?? current.active
+  const selected = compatible.find(item => item.version === next)
+  assert(next === 'rules' || selected, 'incompatible model')
+  const { run, root, python } = modelState(home, selected)
+  if (command !== 'verify') assert(!existsSync(join(root, 'active.json')) && !existsSync(join(root, 'memory.sock')),
+    'detach service before changing models')
+  let probes = []
+  if (selected) {
+    await verifyTree(run, selected)
+    probes = await smoke(run, python, selected)
   }
+  console.log(JSON.stringify({ ...select(home, next), probes }))
 }
-console.log({ runId, files: files.length })

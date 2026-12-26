@@ -11,7 +11,10 @@ import time
 
 import numpy as np
 
-spec = importlib.util.spec_from_file_location("emx_cpu", "src/infer_dplus_hybrid_onnx.py")
+# A model directory must never supply executable Python.
+spec = importlib.util.spec_from_file_location("emx_cpu", Path(__file__).with_name("cpu.py"))
+PUBLIC = len(sys.argv) > 2 and sys.argv[2] == "--release"
+CONFIG = json.loads(Path("config.json").read_text()) if PUBLIC else {}
 cpu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cpu)
 FROZEN = Path("onnx_exports/frozen_e5_small_doc_encoder")
@@ -127,18 +130,27 @@ class DocumentIndex:
 class Retriever:
     def __init__(self, profile, revision):
         self.profile = profile
-        self.directory = Path("onnx_exports") / NAMES[profile] if profile != "frozen" else FROZEN
-        self.config = {} if profile == "frozen" else json.loads((self.directory / "onnx_bundle_config.json").read_text())
+        if PUBLIC:
+            key = {"r1": "r", "w1": "w", "frozen": "frozen"}[profile]
+            self.config = CONFIG.get(key, {})
+            tokenizer = Path("tokenizer.json")
+            self.query = Path(key + ".onnx")
+            self.document = self.query if self.config.get("dual_side") else Path("frozen.onnx")
+            self.head = arrays(key + ".npz") if self.config else None
+        else:
+            directory = Path("onnx_exports") / NAMES[profile] if profile != "frozen" else FROZEN
+            self.config = {} if profile == "frozen" else json.loads((directory / "onnx_bundle_config.json").read_text())
+            tokenizer = directory / "tokenizer/tokenizer.json"
+            self.query = directory / ("encoder_hybrid_fp16_int8.onnx" if profile == "r2" else "encoder_emb_fp16.onnx")
+            self.document = self.query if self.config.get("dual_side") else FROZEN / "encoder_emb_fp16.onnx"
+            self.head = arrays(directory / "task_heads_numpy.npz") if self.config else None
         template = self.config.get("input_template", {})
-        self.tokenizer = cpu.Tokenizer.from_file(str(self.directory / "tokenizer/tokenizer.json"))
+        self.tokenizer = cpu.Tokenizer.from_file(str(tokenizer))
         self.length = int(template.get("max_length", 512))
         self.doc_prefix = template.get("doc_prefix", "passage: ")
         self.query_prefix = template.get("query_prefix", "query: ")
-        self.query = self.directory / ("encoder_hybrid_fp16_int8.onnx" if profile == "r2" else "encoder_emb_fp16.onnx")
-        self.document = self.query if self.config.get("dual_side") else FROZEN / "encoder_emb_fp16.onnx"
-        self.head = arrays(self.directory / "task_heads_numpy.npz") if self.config else None
         self.index_id = hashlib.sha256(json.dumps([revision, str(self.document), self.doc_prefix,
-            self.length, hashlib.sha256((self.directory / "tokenizer/tokenizer.json").read_bytes()).hexdigest(),
+            self.length, hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
             "status-320-v1"]).encode()).hexdigest()
 
     def rank(self, req, index, mode, scope, generation=None, skip=()):
@@ -204,7 +216,7 @@ class Retriever:
         cosine = np.zeros(len(candidates))
         if weights["w_cos"]:
             # R v1 combines the adapted query with a second, frozen-E5 query.
-            if self.document.parent != FROZEN:
+            if self.document != (Path("frozen.onnx") if PUBLIC else FROZEN / "encoder_emb_fp16.onnx"):
                 raise ValueError("incompatible_document_index")
             frozen_query = cpu.encode_onnx(session(self.document), self.tokenizer,
                                            [self.query_prefix + text], self.length)
@@ -227,8 +239,8 @@ class Retriever:
 
 def timing(req, scope):
     if "timing" not in models:
-        cfg = json.loads((TIMING / "bundle_config.json").read_text())["online_znorm_config"]
-        models["timing"] = (cfg, arrays(TIMING / "events_mlp_numpy.npz"))
+        cfg = CONFIG["timing"] if PUBLIC else json.loads((TIMING / "bundle_config.json").read_text())["online_znorm_config"]
+        models["timing"] = (cfg, arrays("t.npz" if PUBLIC else TIMING / "events_mlp_numpy.npz"))
     cfg, weights = models["timing"]
     features = req["event_features"]
     key = (scope, features["host"].lower())

@@ -7,5 +7,7 @@ Unreleased candidate paired with Mana Orchestrate Experimental 5.11.2-experiment
 - Rebuild the installation from pinned Einzbern and Mana Orchestrate 5.11.1 sources.
 - Keep the existing project memory format and rule-based fallback. Add an optional macOS resident inference service.
 - Recover previously enrolled Codex desktop receipts while preserving new enrollment and host checks.
-- Default experimental event collection to off. Keep model data and live project records out of the public archives.
+- Default experimental event collection to off. Keep live data out of all public assets. Ship reviewed weights only in a dedicated release attachment.
+- Bind the model manifest, model digest, notices and model card to the signed release. Verify 1.0.0 on download, during offline installation and before runtime use.
+- Add resumable transfers, a locked CPU environment, model selection and rollback. Remove executable scripts and unused relation heads from model data.
 - Generate the companion distribution from a single engine commit and verify reproducibility, clean installation and rollback before publication.

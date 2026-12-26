@@ -10,15 +10,17 @@ import { replay } from '../policies/replay.mjs'
 import { trigger } from './protocol.mjs'
 import { ReplayError, requireValue } from '../runtime/contract.mjs'
 import { Resident } from '../runtime/resident.mjs'
-import { runId } from '../runtime/antigravity.mjs'
+import { installedModels } from '../runtime/model-state.mjs'
 import { Journal, opaque } from '../traces/store.mjs'
 import { consent } from '../traces/consent.mjs'
 import { manual, directory, version, socketPath } from './bridge.mjs'
 
 process.umask(0o077)
 const home = process.env.EINZBERN_HOME || join(homedir(), '.einzbern')
-const run = join(directory, runId)
-const createModel = () => new Resident(run, { cache: join(directory, 'index.sqlite'), timeoutMs: 600000 })
+const released = installedModels(home)
+if (!released) throw new ReplayError('verified_model_required')
+const createModel = () => new Resident(released.run, { python: released.python,
+  selected: released.selected, cache: join(directory, 'index.sqlite'), timeoutMs: 600000 })
 const reader = createModel()
 let writer
 let release
@@ -95,7 +97,7 @@ async function handle(req) {
   const current = recorder()
   if (req.slot === 'status') return { response: {
     enabled: enabled(), pid: process.pid, uptime: Math.round(process.uptime()), telemetry: Boolean(current),
-    ready, writer: Boolean(writer),
+    ready, modelVersion: released.selected.version, writer: Boolean(writer),
     ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
       head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid() })),

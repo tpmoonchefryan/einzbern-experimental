@@ -93,7 +93,7 @@ for (const item of [core, '.baselines/einzbern/scripts/policy/knowledge-provenan
 const shipped = execFileSync('git', ['ls-files', '-z', '--', 'engine', 'hosts', 'runtime', 'traces',
   'training', 'policies', 'emx', 'package.json', 'skill', 'scripts/service.mjs', 'scripts/dsh.mjs',
   'scripts/models.mjs', 'scripts/snapshot.mjs', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.txt',
-  'README.md', 'CHANGELOG.md', 'docs', 'upstream.json', 'examples/recall.ndjson'],
+  'README.md', 'CHANGELOG.md', 'docs', 'distribution/models', 'upstream.json', 'examples/recall.ndjson'],
 { cwd: base, encoding: 'utf8' }).split('\0').filter(Boolean)
 for (const item of shipped) {
   const from = join(base, item)
