@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { local, runId, verifyFiles } from './antigravity.mjs'
 import { indexRevision, lock } from './model-state.mjs'
+import { indexStage, indexCause } from './index-evidence.mjs'
 import { verifyTree } from './model-files.mjs'
 import { defaultReadPolicy, projectedMode, modelInput, ReplayError, requireValue, validatePrediction } from './contract.mjs'
 
@@ -203,7 +204,8 @@ export class Resident {
       if (!pending || pending.id !== reply?.id) return this.#stop('request_mismatch')
       clearTimeout(pending.timer)
       this.#pending = undefined
-      if (reply.error) pending.reject(new ReplayError(reply.error))
+      if (reply.error) pending.reject(Object.assign(new ReplayError(indexCause(reply.error)),
+        { indexStage: indexStage(reply.stage) }))
       else pending.resolve(reply.result)
     })
   }
@@ -215,7 +217,7 @@ export class Resident {
     this.#verified.clear()
     if (this.#pending) {
       clearTimeout(this.#pending.timer)
-      this.#pending.reject(new ReplayError(code))
+      this.#pending.reject(Object.assign(new ReplayError(code), { indexStage: 'process' }))
       this.#pending = undefined
     }
     child?.kill('SIGKILL')

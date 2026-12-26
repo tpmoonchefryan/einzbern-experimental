@@ -162,7 +162,9 @@ async function handle(req, socket) {
     }
     const indexes = gen.index.state()
     return { epoch: gen.epoch, response: { version: gen.header.version, head: gen.header.headEventHash,
-      indexes, indexErrors: gen.index.failures(), indexReady: Object.values(indexes).every(state => state === 'ready') } }
+      indexes, indexErrors: gen.index.failures(),
+      ...(req.profile === true && { indexStages: gen.index.stages() }),
+      indexReady: Object.values(indexes).every(state => state === 'ready') } }
   }
   requireValue(typeof req.query === 'string' &&
     req.query.trim() && !req.query.includes('\0') && req.query.isWellFormed() &&

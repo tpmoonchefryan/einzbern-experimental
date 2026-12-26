@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomInt } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { indexKeys, indexCause, indexFailures, indexStage } from '../runtime/index-evidence.mjs'
 
 const transient = new Set(['snapshot_changed', 'index_building', 'index_busy', 'service_closed', 'EPIPE', 'ECONNRESET'])
-const indexFailures = new Set(['index_busy', 'index_storage', 'index_corrupt', 'worker_failure', 'runtime_io_error',
-  'runtime_unavailable', 'inference_timeout', 'snapshot_changed'])
 const reasons = new Set([...transient, ...indexFailures, 'inactive', 'scope_mismatch', 'unsafe_source', 'unsupported_volume',
   'different_device', 'private_socket_required', 'invalid_request', 'invalid_projection', 'targeted_review',
   'unregistered_project', 'service_deadline', 'service_unavailable', 'rules_selected', 'response_too_large',
@@ -46,6 +45,7 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
   }
   // Only fixed stage names and elapsed durations can reach a diagnostic.
   const projections = process.env.EMX_DIAGNOSTIC === '1' ? [] : null
+  const indexEvidence = slot === 'warm' && projections ? [] : null
   const timings = slot === 'W' && projections ? {} : null
   let prior = started
   const mark = value => {
@@ -60,6 +60,7 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
     mark(stage)
     return { attempts, retries, retryDetails, stage, elapsedMs: Math.max(0, Math.round(now() - started)),
       ...(projections?.length ? { projections } : {}),
+      ...(indexEvidence?.length ? { indexEvidence } : {}),
       ...(timings && { timings: Object.fromEntries(Object.entries(timings).map(([k, ms]) => [k, Math.round(ms * 100) / 100])) }) }
   }
   try {
@@ -78,6 +79,14 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
       let reason
       try {
         const reply = await run({ remaining, mark, retryable,
+          indexFailure(polls, states, causes, phases) {
+            if (!indexEvidence || indexEvidence.length >= attempts ||
+                !Number.isSafeInteger(polls) || polls < 0) return
+            const failed = indexKeys.filter(k => states[k] === 'failed').map(key => ({
+              key, reason: indexCause(causes?.[key]), stage: indexStage(phases?.[key]),
+            }))
+            if (failed.length) indexEvidence.push({ attempt: attempts, polls, failed })
+          },
           projection(source) {
             if (projections && ['verified_restart', 'engine', 'engine_saved'].includes(source))
               projections.push({ attempt: attempts, source })
@@ -129,7 +138,7 @@ export function warmIndex(request, wait, options = {}) {
       epoch ??= result.epoch
       head ??= r.head
       if (epoch !== result.epoch || head !== r.head) throw Error('snapshot_changed')
-      const keys = ['R', 'minutes', 'card']
+      const keys = indexKeys
       const states = keys.map(key => r.indexes[key])
       if (states.includes('failed')) {
         const failures = keys.filter(key => r.indexes[key] === 'failed')
@@ -137,8 +146,11 @@ export function warmIndex(request, wait, options = {}) {
         const cause = failures[0]
         if (r.indexReady !== false || !states.every(v => ['cold', 'building', 'ready', 'failed'].includes(v)))
           throw Error('invalid_warm')
+        control.indexFailure(polls, r.indexes, r.indexErrors, r.indexStages)
         // Only a single confirmed cause can authorize a fresh attempt.
-        if (indexFailures.has(cause) && failures.every(value => value === cause)) throw Error(cause)
+        if (indexFailures.includes(cause) && failures.every(value => value === cause) &&
+          Object.keys(r.indexErrors).every(key => keys.includes(key) && r.indexes[key] === 'failed'))
+          throw Error(cause)
         throw Error('index_failed')
       }
       if (states.some(v => !['cold', 'building', 'ready'].includes(v)) ||

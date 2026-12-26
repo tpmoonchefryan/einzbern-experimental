@@ -73,7 +73,8 @@ async function repeatCold(warm, path) {
     for (const suffix of ['-journal','-shm','-wal']) assert(!existsSync(path+suffix))
     renameSync(path,join(root,'cycle-'+cycle+'.sqlite'))
     const row = { cycle, n, success, indexes:state?.indexes, errors:state?.indexErrors,
-      calls:calls.map(({ok,ms,diagnostic:d})=>({ok,ms,reason:d?.reason,stage:d?.stage,retries:d?.retries})) }
+      calls:calls.map(({ok,ms,diagnostic:d})=>({ok,ms,reason:d?.reason,stage:d?.stage,
+        retries:d?.retries,indexEvidence:d?.indexEvidence})) }
     rows.push(row)
     console.error(JSON.stringify(row))
   }
@@ -145,8 +146,8 @@ try {
         result = await pending
       } finally { if (db.isTransaction) db.exec('ROLLBACK') }
       const state = (await status()).projects[0]
-      const { attempts, retries, retryDetails, reason } = result.diagnostic
-      const row = { name, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, errors: state.indexErrors }
+      const { attempts, retries, retryDetails, reason, indexEvidence } = result.diagnostic
+      const row = { name, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, indexEvidence, errors: state.indexErrors }
       if (result.ok) assert.equal(result.head, head)
       assert.equal(await checkedHead(), head)
       if (!result.ok) {

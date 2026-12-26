@@ -122,12 +122,15 @@ class DocumentIndex:
     def __init__(self, path):
         self.path = path
         self._db = None
+        self.stage = "model"
 
     @property
     def db(self):
         # Open inside the request error boundary. A lock during startup must
         # not kill a worker or turn into an unclassified transport failure.
         if self._db is None:
+            previous = self.stage
+            self.stage = "index_open"
             db = sqlite3.connect(self.path, timeout=2.5)
             try:
                 # The three independent workers must not race to switch
@@ -137,9 +140,11 @@ class DocumentIndex:
                 db.close()
                 raise
             self._db = db
+            self.stage = previous
         return self._db
 
     def matrix(self, model, candidates, scope):
+        self.stage = "index_read"
         # No text, paths or bare user IDs in SQLite. Revision + content invalidate independently.
         texts = [f"{model.doc_prefix}[status={c['status']}] {c['text']}" for c in candidates]
         keys = [hashlib.sha256(json.dumps([scope, model.index_id, c["ref"], c["revision"], text],
@@ -157,6 +162,7 @@ class DocumentIndex:
                     hashlib.sha256(key.encode() + data).digest() != digest or
                     not np.isfinite(np.frombuffer(data, dtype="<f4")).all()):
                 # Do not delete another worker's replacement of this row.
+                self.stage = "index_repair"
                 with self.db:
                     self.db.execute("DELETE FROM embeddings WHERE id=? AND vector IS ? AND digest IS ?",
                                     (key, data, digest))
@@ -167,6 +173,7 @@ class DocumentIndex:
             missing.sort(key=lambda i: len(texts[i]))
         for start in range(0, len(missing), 24):
             batch = missing[start:start + 24]
+            self.stage = "index_encode"
             encoded = cpu.encode_onnx(session(model.document), model.tokenizer,
                                       [texts[i] for i in batch], min(model.length, 320))
             if encoded.shape != (len(batch), 384) or not np.isfinite(encoded).all():
@@ -177,8 +184,10 @@ class DocumentIndex:
                 result[i] = vector
                 data = vector.astype("<f4").tobytes()
                 values.append((keys[i], data, hashlib.sha256(keys[i].encode() + data).digest()))
+            self.stage = "index_write"
             with self.db:
                 self.db.executemany("INSERT OR IGNORE INTO embeddings VALUES (?,?,?)", values)
+        self.stage = "ranking"
         return result, len(missing)
 
 
@@ -374,6 +383,7 @@ def respond(msg, index):
     else:
         if profile not in models:
             models[profile] = Retriever(profile, msg["revision"])
+        index.stage = "ranking"
         result = models[profile].rank(req, index, msg["mode"], msg["scope"],
                                       msg.get("generation"), msg.get("skip", []))
     reason = "ABSTAIN" if result["abstain"] else "RANKED"
@@ -390,6 +400,7 @@ if __name__ == "__main__":
     cache = DocumentIndex(sys.argv[1])
     for line in sys.stdin:
         request_id = None
+        cache.stage = "model"
         try:
             message = json.loads(line)
             request_id = message["id"]
@@ -397,4 +408,4 @@ if __name__ == "__main__":
             print(json.dumps({"id": request_id, "result": response}, allow_nan=False), flush=True)
         except Exception as exc:
             code = failure_code(exc)
-            print(json.dumps({"id": request_id, "error": code}), flush=True)
+            print(json.dumps({"id": request_id, "error": code, "stage": cache.stage}), flush=True)

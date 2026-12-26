@@ -2,22 +2,18 @@
 import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { requireValue } from '../runtime/contract.mjs'
+import { indexKeys, indexStage, indexCause } from '../runtime/index-evidence.mjs'
 import { forAdvice } from './resident.mjs'
-
-// Preserve evidence of actual storage failures without returning paths or
-// driver messages. Unknown failures may never be treated as a lock conflict.
-const known = new Set(['index_busy', 'index_corrupt', 'index_storage', 'snapshot_changed',
-  'worker_failure', 'runtime_io_error', 'runtime_unavailable', 'inference_timeout'])
 
 // Work is shared only by requests for the exact same validated projection.
 // The first requester can leave without terminating the background indexer.
 export function createIndex(generation, run) {
   const jobs = new Map()
-  const state = () => Object.fromEntries(['R', 'minutes', 'card'].map(k => [k, jobs.get(k)?.state ?? 'cold']))
-  const failures = () => Object.fromEntries([...jobs].filter(([, job]) => job.state === 'failed')
-    .map(([name, job]) => [name, job.reason]))
+  const state = () => Object.fromEntries(indexKeys.map(k => [k, jobs.get(k)?.state ?? 'cold']))
+  const failed = field => Object.fromEntries([...jobs].filter(([, job]) => job.state === 'failed')
+    .map(([name, job]) => [name, job[field]]))
   function start(key, refresh = false) {
-    requireValue(['R', 'minutes', 'card'].includes(key), 'invalid_index')
+    requireValue(indexKeys.includes(key), 'invalid_index')
     const prior = jobs.get(key)
     if (prior && prior.state !== 'failed' && !(refresh && prior.state === 'ready')) return prior.promise
     const job = { state: 'building' }
@@ -30,7 +26,8 @@ export function createIndex(generation, run) {
       job.state = 'ready'
     }).catch(error => {
       job.state = 'failed'
-      job.reason = known.has(error?.message) ? error.message : 'index_failed'
+      job.reason = indexCause(error?.message)
+      job.stage = job.reason === 'snapshot_changed' ? 'generation' : indexStage(error?.indexStage)
       throw error
     })
     return job.promise
@@ -42,7 +39,7 @@ export function createIndex(generation, run) {
         new Promise(resolve => { timer = setTimeout(() => resolve(false), ms) })])
     } finally { clearTimeout(timer) }
   }
-  return { start, state, failures, wait }
+  return { start, state, failures: () => failed('reason'), stages: () => failed('stage'), wait }
 }
 
 // A deterministic, head-bound rescue for explicit IDs. Never merge two heads,

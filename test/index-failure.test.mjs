@@ -26,6 +26,10 @@ test('failure reporting is bounded and a fresh start clears the failed index onl
   const bad = createIndex({ eligible: [{}], valid: () => true }, async () => { throw Error('private source path') })
   await assert.rejects(bad.start('R'))
   assert.deepEqual(bad.failures(), { R: 'index_failed' })
+  assert.deepEqual(bad.stages(), { R: 'unknown' })
+  const stale = createIndex({ eligible: [{}], valid: () => false }, () => assert.fail())
+  await assert.rejects(stale.start('R'))
+  assert.deepEqual(stale.stages(), { R: 'generation' })
 })
 
 test('warm retries a confirmed busy cause with fresh proofs and a visible first-attempt failure', async () => {
@@ -49,6 +53,7 @@ test('unknown, damaged, inconsistent and mixed causes cannot be retried as stora
   for (const [errors, expected] of [
     [undefined, 'index_failed'], [{ R: 'index_busy' }, 'index_failed'],
     [{ R: 'index_busy', card: 'index_corrupt' }, 'index_failed'],
+    [{ R: 'index_busy', card: 'index_busy', minutes: 'index_storage' }, 'index_failed'],
     [{ R: 'database is locked', card: 'database is locked' }, 'index_failed'],
     [{ R: 'index_corrupt', card: 'index_corrupt' }, 'index_corrupt'],
     [{ R: 'index_storage', card: 'index_storage' }, 'index_storage'],
@@ -61,6 +66,42 @@ test('unknown, damaged, inconsistent and mixed causes cannot be retried as stora
       return reply({ ...ready, R: 'failed', card: 'failed' }, errors)
     }, true, options), err => err.message === expected && err.diagnostic.retries.length === 0)
     assert.equal(calls, 1)
+  }
+})
+
+test('a diagnostic retains failed slots and typed phases through retries without accepting untrusted text', async t => {
+  const prior = process.env.EMX_DIAGNOSTIC
+  t.after(() => {
+    if (prior === undefined) delete process.env.EMX_DIAGNOSTIC
+    else process.env.EMX_DIAGNOSTIC = prior
+  })
+  for (const enabled of ['0', '1']) {
+    process.env.EMX_DIAGNOSTIC = enabled
+    for (const success of [true, false]) {
+      let calls = 0
+      const task = warmIndex((start, ctrl) => {
+        ctrl.checkScope(binding, proof)
+        calls++
+        if (calls === 2 && success) return reply(ready)
+        const a = reply({ ...ready, card: 'failed', R: 'failed' },
+          { R: 'index_busy', card: calls === 1 ? 'index_busy' : '/private/model/text' })
+        a.response.indexStages = { R: 'index_open', card: calls === 1 ? 'index_read' : '/private/project/path' }
+        return a
+      }, true, options)
+      const result = await task.catch(error => error)
+      assert.equal(calls, 2)
+      assert.equal(result.diagnostic.route, success ? 'ready' : 'error')
+      assert(!JSON.stringify(result.diagnostic).includes('/private'))
+      const evidence = result.diagnostic.indexEvidence
+      if (enabled !== '1') { assert.equal(evidence, undefined); continue }
+      assert.equal(evidence.length, success ? 1 : 2)
+      assert.deepEqual(evidence[0], { attempt: 1, polls: 0, failed: [
+        { key: 'R', reason: 'index_busy', stage: 'index_open' },
+        { key: 'card', reason: 'index_busy', stage: 'index_read' },
+      ] })
+      if (!success) assert.deepEqual(evidence[1].failed[1],
+        { key: 'card', reason: 'index_failed', stage: 'unknown' })
+    }
   }
 })
 
