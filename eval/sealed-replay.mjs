@@ -16,7 +16,7 @@ const files = {
   'bundle/eval/trial.mjs': 'c14db22d1e047f31a5c35839019d5b44e91c67f72b4dd8e3da5f162cc17773e6',
 }
 const original = '6.0.0-experimental.3'
-const candidate = '6.0.0-experimental.4'
+const { version: candidate } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
 const emit = row => console.log(JSON.stringify(row))
 const uv = name => execFileSync('uv', [name, 'dir'], { encoding: 'utf8' }).trim()
 

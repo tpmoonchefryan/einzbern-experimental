@@ -1,5 +1,9 @@
 # Einzbern Experimental
 
+## 6.0.0-experimental.5 (development)
+
+- Bind the offline replay candidate and the unified installer to the development version. Keep the X3 evidence pins and runtime model set unchanged.
+
 ## 6.0.0-experimental.4 (development)
 
 - Load the two W draft commands separately from the full CLI. Preserve the user switch and check both packaged entries in configuration backups.
