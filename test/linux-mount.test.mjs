@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkSync, lstatSync, mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, mkdtempDisposableSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { labEntry, labPath, labRoot } from '../engine/lab.mjs'
+import { recover } from '../hosts/recovery.mjs'
+
+function restoreHome(env) {
+  for (const key of ['HOME', 'EMX_LAB_HOME', 'EINZBERN_HOME']) {
+    if (Object.hasOwn(env,key)) process.env[key]=env[key]
+    else delete process.env[key]
+  }
+}
 
 test('Linux lab admits split overlay inodes only on the same mount', { skip: process.platform !== 'linux' }, () => {
   const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
@@ -30,5 +38,54 @@ test('Linux lab admits split overlay inodes only on the same mount', { skip: pro
     linkSync(file, device + '/h')
     rejects(lab, file)
     rejects(lab, file, st)
-  } finally { process.env = env; scratch.remove() }
+  } finally { restoreHome(env); scratch.remove() }
 })
+
+test('only a safe local replacement permits a fresh proof, never reuse the stale inode',
+  { skip: process.platform !== 'linux' }, async () => {
+    const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
+    const root = scratch.path, device = root + '/.einzbern'
+    const env = { ...process.env }
+    try {
+      process.env.HOME = process.env.EMX_LAB_HOME = root
+      process.env.EINZBERN_HOME = device
+      mkdirSync(device)
+      const lab = labRoot(device)
+      const file = device + '/metadata'
+      const stat = p => lstatSync(p, { bigint: true })
+      writeFileSync(file, 'old')
+      const old = stat(file), parent = stat(device)
+      mkdirSync(device + '/child')
+      assert.throws(() => labEntry(lab, device, parent), /snapshot_changed/)
+      const binding = { libraryId:'lab', libraryPath:device, entry:{ projectId:'p', projectPath:device } }
+      let checks = 0
+      const run = async ({ mark, checkScope }) => {
+        mark('inventory')
+        const entry = stat(file)
+        if (!checks++) {
+          writeFileSync(file + '.tmp', 'new')
+          renameSync(file + '.tmp', file)
+        }
+        labEntry(labRoot(device), file, entry)
+        checkScope(binding, { user:root })
+        return { ino:entry.ino, diagnostic:{ route:'model' } }
+      }
+      const res = await recover('warm', run, { pause:async()=>{} })
+      assert.equal(checks, 2)
+      assert.notEqual(res.ino, old.ino)
+      assert.equal(res.ino, stat(file).ino)
+      assert.deepEqual(res.diagnostic.retries, ['snapshot_changed'])
+      assert.equal(res.diagnostic.retryDetails[0].stage, 'inventory')
+      assert.throws(() => labEntry({ ...lab, mount:'other' }, file, old), /outside_linux_lab/)
+      const before = stat(file)
+      const unlinked = Object.assign(Object.create(before), { nlink:0n })
+      assert.throws(() => labEntry(lab, file, unlinked), /snapshot_changed/)
+      assert.throws(() => labEntry({ ...lab, mount:'other' }, file, unlinked), /outside_linux_lab/)
+      unlinkSync(file)
+      assert.throws(() => labEntry(lab, file, before), /snapshot_changed/)
+      symlinkSync(device, file)
+      assert.throws(() => labEntry(lab, file, before), /outside_linux_lab/)
+      await assert.rejects(recover('warm', run, { pause:async()=>assert.fail('unsafe retry') }), /outside_linux_lab/)
+      assert.equal(checks, 3)
+    } finally { restoreHome(env); scratch.remove() }
+  })

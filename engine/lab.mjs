@@ -6,13 +6,31 @@ import { requireValue } from '../runtime/contract.mjs'
 
 // Linux O_PATH pins the inode without opening a data stream, including
 // when the directory entry changed since lstat. Never follow a final link.
-function mountId(path, entry) {
-  const fd = openSync(path, 0x200000 /* O_PATH */ | constants.O_NOFOLLOW)
+function mountId(path, entry, lab) {
+  let fd
+  try {
+    fd = openSync(path, 0x200000 /* O_PATH */ | constants.O_NOFOLLOW)
+  } catch (error) {
+    // An entry seen by lstat can disappear before open. Only an already
+    // admitted lab can restart the inventory. This never grants access.
+    if (lab && error.code === 'ENOENT') throw Error('snapshot_changed')
+    throw error
+  }
   try {
     const st = fstatSync(fd, { bigint: true })
     const id = /^mnt_id:[ \t]+([0-9]+)$/mu.exec(readFileSync('/proc/self/fdinfo/' + fd, 'utf8'))?.[1]
-    requireValue(id && st.ino === entry.ino && st.dev === entry.dev &&
-      st.uid === entry.uid && st.mode === entry.mode && st.nlink === entry.nlink, 'outside_linux_lab')
+    // Check the *opened* inode and its mount before classifying a race.
+    // A new file, unlink, or directory link-count change invalidates this
+    // proof. A foreign mount, link, owner or different mode is still fatal.
+    requireValue(id && st.uid === entry.uid && st.mode === entry.mode &&
+      (st.isDirectory() || (st.isFile() && st.nlink <= 1n)), 'outside_linux_lab')
+    const sameNode = st.dev === entry.dev && st.ino === entry.ino
+    if (lab) requireValue(id === lab.mount &&
+      (st.dev === lab.dev || (lab.overlay && st.isFile())), 'outside_linux_lab')
+    else requireValue(sameNode, 'outside_linux_lab')
+    // A concurrent unlink can already report zero links at lstat. Never
+    // admit such an inode even when both observations happen to agree.
+    requireValue(sameNode && st.nlink > 0n && st.nlink === entry.nlink, 'snapshot_changed')
     return id
   } finally { closeSync(fd) }
 }
@@ -21,9 +39,9 @@ function mountId(path, entry) {
 // devices a nested bind mount is a different mount and is not admitted.
 export function labEntry(lab, path, st) {
   requireValue(path.startsWith(lab.root + '/') && st.uid === BigInt(process.getuid()) &&
-    (st.isDirectory() || (st.isFile() && st.nlink === 1n)) &&
-    (st.dev === lab.dev || (lab.overlay && st.isFile())) &&
-    mountId(path, st) === lab.mount, 'outside_linux_lab')
+    (st.isDirectory() || (st.isFile() && st.nlink <= 1n)) &&
+    (st.dev === lab.dev || (lab.overlay && st.isFile())), 'outside_linux_lab')
+  mountId(path, st, lab)
 }
 
 // A synthetic Linux device must be a private local directory, never a

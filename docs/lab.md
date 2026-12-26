@@ -49,13 +49,19 @@ node eval/advisory-load.mjs "$archive" "$digest" "$models" 3 "" W
 在同一台设备交替运行两个已核验的安装包，每组开始前预热，轮换先后顺序。每臂使用独立的临时设备。以下变量均指本地文件及其已核实的 SHA-256，输出目录必须尚未创建。包文件名用版本号加 .community.tar.gz。轮次为正偶数。若任一臂失败，保留原始记录并返回非零退出码。
 
 ```sh
-EMX_LOAD_DRAFTS=unique EMX_LOAD_LEVELS=24,32,48 node eval/advisory-paired.mjs \
-  "$old" "$old_digest" "$new" "$new_digest" "$models" "$out" 8
+EMX_LOAD_DRAFTS=unique EMX_LOAD_LEVELS=24,32,48 EMX_LOAD_RECHECK=1 node eval/advisory-paired.mjs \
+  "$old" "$old_digest" "$new" "$new_digest" "$models" "$out" 8 "$old_installer" "$new_installer"
 ```
 
 设置 EMX_LOAD_COLD=1 会在每组预热后先替代一次决定，使源快照失效。它不模拟操作系统冷启动。EMX_LOAD_BANK 指定最多 8192 条无关合成决定。EMX_LOAD_KIND 可取 mixed、minutes 或 card。EMX_LOAD_WRITES 控制变更组在同一库依次提交多少次替代决定，EMX_LOAD_WRITE_DELAY 是拉起该批客户端后首次提交的延迟毫秒数。不是每个请求都会经历整串写入。独立统计变更组与稳定组，不将跨越写入的观测记作唯一库头验证。写入确认后发起额外读回。失败、误返、无效引用和已知库头以外的响应都要保留。
 
+跨版本对照时最后两个参数应分别指向版本匹配且已核实的 Mana 安装脚本。同一版本可省略，默认使用当前仓的安装器。开启 `EMX_LOAD_RECHECK=1` 后，跨写入组保留首次证据。另取写入提交后的库头，在同一批次用相同草稿再请求一次，并独立读回验证整批前后库头。`burstWithRecheckP95` 从首次读头算到整批最终读回，每个请求计入所在批次的总耗时。单次命令用时、首次成功和复核成功分别统计。
+
 在通过清单核查的 1.0.0 权重目录中，用该环境的 Python 3.11 执行 `python -IB "$repo/eval/advisory-parity.py"`。此项核对两条 CPU 路径的实际向量与模型输出，仅使用合成数据。上述对照不计入 24 小时正式结果。
+
+### Linux 文件替换与隔离
+
+在临时 Linux 设备上执行 `node --test test/linux-mount.test.mjs` 和 `node eval/linux-inventory-race.mjs 1024`。检查未变文件、同挂载点原子替换、删除、目录增删、软链接、硬链接与持续并发替换。替换或删除只允许从头重建证据，绝不沿用原清单。外部挂载、非受管路径、属主、类型或模式不符、多重硬链接继续拒绝。历史记录里的 `outside_linux_lab` 没有文件级元数据，单靠错误码无法证明发生过文件替换。
 
 ### 失败案例配对复放
 
