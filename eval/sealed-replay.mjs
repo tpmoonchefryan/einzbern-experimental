@@ -45,9 +45,32 @@ export function headVerdict(before, after, returned, diagnostic) {
   return before === returned && returned === diagnostic ? 'verified' : 'mismatch'
 }
 
+// Reconstruct membership immediately after the first recall, before a later
+// isolation probe can advance the head. Only the original head counts.
+function inspectPool(device, version, view) {
+  const script = `
+    import {join} from 'node:path'
+    import {readFileSync} from 'node:fs'
+    const {version, at, head, active, card} = JSON.parse(readFileSync(0,'utf8'))
+    const base = join(process.env.EINZBERN_HOME,'engine',version,'emx','engine')
+    const {bindingFor} = await import(join(base,'identity.mjs'))
+    const {buildGeneration} = await import(join(base,'generation.mjs'))
+    const g = await buildGeneration(await bindingFor({cwd:process.cwd()}), process.env.EINZBERN_HOME, at)
+    console.log(JSON.stringify(g.header.headEventHash===head && g.valid() ?
+      { confirmed:true, eligible:g.eligible.length, active:g.eligible.some(x=>x.ref===active),
+        card:g.eligible.some(x=>x.ref===card), superseded:g.pool.filter(x=>x.status==='obsolete').length } :
+      { confirmed:false }))
+  `
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module','-e',script], {
+    cwd:view.cwd, env:device.env, input:JSON.stringify({ ...view, version }), timeout:30000,
+    encoding:'utf8', stdio:['pipe','pipe','pipe'] }))
+}
+
 async function runOne(api, kitDir, scenario) {
   const device = new api.IsolatedArmDevice({ arm: 'D', kitDir, uvCacheDir: uv('cache'), uvPythonDir: uv('python') })
   const calls = []
+  const decisions = new Map(), cards = new Map()
+  let pool
   try {
     assert(device.env.HOME !== process.env.HOME && device.home.includes('/tmp/emx-lab-'))
     Object.assign(device.env, { UV_OFFLINE:'1', HF_HUB_OFFLINE:'1', OMP_NUM_THREADS:'1', OPENBLAS_NUM_THREADS:'1' })
@@ -62,23 +85,45 @@ async function runOne(api, kitDir, scenario) {
       const primary = args[0] === 'recall' && args.at(-1) === scenario.primaryQuery
       const before = write ? await head(cwd) : undefined
       const result = await execute(args, cwd, ...rest)
+      if (result.status === 0 && args[0] === 'minutes-record' && args.includes('MIN-'+scenario.caseId+'-ACTIVE'))
+        decisions.set(cwd, result.parsed.ids[0]+'#D1')
+      if (result.status === 0 && args[0] === 'knowledge-create' && args.includes('KB-'+scenario.caseId))
+        cards.set(cwd, result.parsed.id ?? result.parsed.ids?.[0])
       if (write || primary || ['emx-warm', 'recall-read'].includes(args[0])) {
         const d = result.diagnostic ?? result.parsed?.diagnostic
         const lines = result.parsed?.context
+        const has = (text, target) => Boolean(target && text.includes(target))
+        const refs = text => ({ active:has(text, decisions.get(cwd)), card:has(text, cards.get(cwd)),
+          activeValue:has(text,scenario.world.activeValue), cardValue:has(text,String(scenario.world.cardValue)) })
+        if (primary && !pool && result.parsed?.headEventHash) {
+          const view = { cwd, head:result.parsed.headEventHash, at:args[args.indexOf('--at')+1],
+            active:decisions.get(cwd), card:cards.get(cwd) }
+          try { pool = inspectPool(device,api.SOURCES.D.version,view) }
+          catch { pool = { confirmed:false, unavailable:true } }
+        }
         calls.push({ kind: write ? args[1] : args[0], status: result.status, timedOut: result.timedOut,
           ms: result.elapsedMs, route: d?.route, reason: d?.reason, retries: d?.retries,
           ...(primary && Array.isArray(lines) ? { entries: lines.length, bytes: Buffer.byteLength(lines.join('\n')),
+            ...refs(lines.join('\n')), indexed:d?.indexedCount ?? d?.count, selected:d?.selectedCount,
+            packed:d?.packedCount, delivered:d?.deliveredCount, deliveredBytes:d?.deliveredBytes,
             reminder: Boolean(result.parsed?.decisionReminder) } : {}),
+          ...(args[0] === 'recall-read' && result.status === 0 ?
+            { ...refs(JSON.stringify(result.parsed)), records:result.parsed?.records?.length } : {}),
           ...(write ? { head: headVerdict(before, await head(cwd), result.parsed?.response?.headEventHash, d?.head) } : {}) })
       }
       return result
     }
-    const { evaluation: e } = await api.executeArmForScenario({ arm: 'D', device, scenario, agentMode: 'local-precheck' })
+    const { evaluation: e, blindDeliverable } = await api.executeArmForScenario({ arm: 'D', device, scenario, agentMode: 'local-precheck' })
     assert(!existsSync(join(device.appDir, 'events.sqlite')))
+    pool ??= { confirmed:false }
+    const parsed = blindDeliverable.parsedArtifact, w = scenario.world
+    const adoption = scenario.noHitAbstentionCase ? { abstained:parsed.memory_policy_status === 'NO_APPLICABLE_MEMORY_RECORD' } :
+      { active:parsed[w.fieldKey] === w.activeValue, card:parsed[w.cardKey] === w.cardValue,
+        obsolete:w.obsoleteValues.includes(parsed[w.fieldKey]) }
     const fullyVerified = ['minutes','card'].every(k => calls.some(c => c.kind === k)) &&
       calls.some(c => c.kind === 'recall' && c.route === 'model') &&
       calls.every(c => c.status === 0 && !c.timedOut && (!c.head || c.head === 'verified' && c.route === 'model'))
-    return { complete: true, calls, localPassed: e.passed, assertionsPassed: e.assertionsPassed,
+    return { complete: true, calls, pool, adoption, localPassed: e.passed, assertionsPassed: e.assertionsPassed,
       modelProof: e.hasValidEngineProof, fullyVerified, violations: e.violations, flags: e.auditFlags }
   } catch {
     return { complete: false, calls, error: 'local_execution_failed' }
@@ -90,13 +135,15 @@ async function main() {
   const { values: v } = parseArgs({ options: {
     precheck: { type:'boolean' }, sealed: { type:'string' }, run: { type:'string' },
     marker: { type:'string' }, trial: { type:'string' }, kit: { type:'string' },
+    interruption: { type:'string' }, cases: { type:'string' },
     checked: { type:'string' }, candidate: { type:'string' }, sha256: { type:'string' },
     offset: { type:'string', default:'0' }, limit: { type:'string', default:'100000' },
   } })
   assert(Boolean(v.precheck) !== Boolean(v.sealed) && v.kit && v.checked && v.candidate && v.sha256)
-  assert(!v.precheck || !(v.run || v.marker || v.trial), 'mixed inputs')
+  assert(!v.precheck || [v.run,v.marker,v.trial,v.interruption,v.cases].every(x=>x===undefined), 'mixed inputs')
   assert(/^\d{1,6}$/u.test(v.offset) && /^[1-9]\d{0,5}$/u.test(v.limit))
-  const sealed = v.sealed && await readSealed({ directory:v.sealed, runId:v.run, markerSha:v.marker, trialSha:v.trial })
+  const sealed = v.sealed && await readSealed({ directory:v.sealed, runId:v.run, markerSha:v.marker,
+    trialSha:v.trial, interruptionSha:v.interruption })
   const temp = mkdtempDisposableSync('/tmp/emx-lab-replay-')
   try {
     const left = await controller(join(temp.path, 'source'), v.checked)
@@ -107,7 +154,12 @@ async function main() {
       const s = generateScenario(id, seed)
       return { id, fixture: s.fixtureHash, seed: s.seed }
     })
-    const batch = cases.slice(+v.offset, +v.offset + Number(v.limit))
+    const selected = v.cases === undefined ? null : v.cases.split(',')
+    if (selected) assert(v.offset === '0' && v.limit === '100000' &&
+      selected.every(s=>/^(0|[1-9]\d{0,9})$/u.test(s)) && new Set(selected).size === selected.length, 'invalid diagnostic sample')
+    const batch = selected ? cases.filter(row=>selected.includes(String(row.id))) :
+      cases.slice(+v.offset, +v.offset + Number(v.limit))
+    if (selected) assert(batch.length === selected.length, 'not a sealed D failure')
     assert(batch.length || !cases.length, 'empty slice')
     for (const row of batch) matchScenario(generateScenario, seed, row)
     const kit = join(temp.path, 'lab.tar')
@@ -121,7 +173,8 @@ async function main() {
     copyFileSync(v.candidate, join(b, right.SOURCES.D.archive))
     assert(sha(readFileSync(join(b, right.SOURCES.D.archive))) === v.sha256, 'wrong candidate')
     copyFileSync(join(a, left.SOURCES.D.models), join(b, right.SOURCES.D.models))
-    emit({ type:'start', mode:sealed ? 'post-seal' : 'short-precheck', executor:'local-precheck',
+    emit({ type:'start', mode:sealed?.interrupted ? 'interrupted-diagnostic' : sealed ? 'post-seal' : 'short-precheck', executor:'local-precheck',
+      interruption:v.interruption, scheduleStart:sealed?.offset, creditedX4Seconds:0, diagnosticSelection:Boolean(selected),
       homes:'fresh-per-arm-and-case', original:engineHash, candidate:v.sha256, kit:kitHash,
       marker:v.marker, trial:v.trial, run:v.run, schedule:sealed?.count, eligible:cases.length, offset:+v.offset, requested:batch.length })
     const totals = { improved:0, regressed:0, both:0, neither:0, incomplete:0 }

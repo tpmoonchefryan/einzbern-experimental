@@ -67,7 +67,7 @@ EMX_LOAD_DRAFTS=unique EMX_LOAD_LEVELS=24,32,48 EMX_LOAD_RECHECK=1 node eval/adv
 
 ### 失败案例配对复放
 
-仅使用已校验的 X3-r1 交接 tar、原版 v2 控制器副本和本地 .4 包。checked 下需有 harness 目录的 controller、scenarios、scorer、persistence、recover 五个 mjs 文件和 bundle/eval/trial.mjs。工具在临时目录验证并复制所需模块，固定输入、模型和评分器，只替换候选版本与摘要。每个案例两边各用独立空库，按相同脚本重建。默认不接受输入，须明确选择模式。
+仅使用已校验的 X3-r1 交接 tar、原版 v2 控制器副本和与本仓版本匹配的候选包。checked 下需有 harness 目录的 controller、scenarios、scorer、persistence、recover 五个 mjs 文件和 bundle/eval/trial.mjs。工具在临时目录验证并复制所需模块，固定输入、模型和评分器，只替换候选版本与摘要。每个案例两边各用独立空库，按相同脚本重建。默认不接受输入，须明确选择模式。
 
 ```sh
 node eval/sealed-replay.mjs --precheck --kit "$kit" --checked "$checked" \
@@ -83,3 +83,11 @@ node eval/sealed-replay.mjs --sealed "$exported" --run "$run_id" \
 ```
 
 按失败 D 案例编号升序分批，省略 offset 和 limit 可覆盖完整失败集合。保留两侧的首次与后续召回、实际交付、读回、预热、两类 W、退出状态和违规。每个 W 前后分别读取权威库头。独立核验要求前后同头、返回头和诊断头都匹配。技术中断计入 incomplete，结束时返回 2。localPassed 沿用 v2 评分，配对改善另要求 fullyVerified，二者分别报告。该工具使用确定性 local-precheck 执行器，无法还原 GPU 代理、原始库增长轨迹或并发时序。不得覆盖正式判分或把结果计入正式分母。
+
+### 中断段的诊断复放
+
+针对已获批准封存的 X3 段，可在上述命令另加 `--interruption "$receipt_sha"`。每段须单独验证。原始检查点、成员、顺序和 CAS 必须经独立核查，重建三库并逐库验证。逐份增量须与封存日志完全相同。确认写入者停止、排空且无未传尾部后，导出 `status-live-final.json`、`pending-sync-final.json` 和 `interruption.json`。这三个文件放在同一离线目录。未提供该选项时仍要求自然终态和完整 24 小时。中断路径只接纳 `SIGTERM_graceful_drain`，记录独立起始题号和零计时抵扣。不得用中断段推断连续运行时长或正式通过。
+
+`interruption.json` 结构见 `test/sealed-replay.test.mjs`。独立提供的摘要绑定段、归档、声明、三库恢复结果、全部原始提交标记的 SHA-256、末次同步、游标、队列和完整 trial。链值对标记摘要按序拼接后的二进制取 SHA-256。工具只能核对凭据与导出数据，无法替代外部来源核查或从空目录证明远端已停写。
+
+已封存的失败可用 `--cases` 指定一组逗号分隔的题号，禁止重复或混入已通过和未封存的题。结果仅作诊断。首次 R 返回后按同一时点和库头独立重建候选集合，记录当前决定和卡片是否在有效范围内。分别统计候选、命令交付、正文读回和本地模拟器最终采用。读回失败、库头改变或缺失的证据须保留未知。冷启动后的第二次 R 不会替换 v2 模拟器收到的首次输入。
