@@ -270,7 +270,8 @@ async function main() {
       if (command !== 'review') throw new ReplayError('trace_not_found')
       const days = number(args.days, 7)
       requireValue(days <= 3650, 'invalid_window')
-      console.log(JSON.stringify({ traces: 0, incomplete: 0, emitted: 0, feedback: [] }))
+      console.log(JSON.stringify({ traces: 0, incomplete: 0, emitted: 0, feedback: [],
+        delivered: { requests: 0, empty: 0, entries: 0, bytes: 0 } }))
       return
     }
     const journal = new Journal(state)

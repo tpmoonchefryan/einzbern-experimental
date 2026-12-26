@@ -142,7 +142,7 @@ for (const [name, pin] of Object.entries(pins)) {
     text = replaceOnce(text, guard, `if (projectId && request.event === 'UserPromptSubmit') {
         const bridge = await import('../emx/hosts/bridge.mjs').catch(() => null)
         const response = await bridge?.attempt({ host: request.host, project: projectId, cwd: request.cwd,
-            workspace: library.libraryPath, query: prompt, session: request.session, at }, registry_js_1.resolveLibrary)
+            workspace: library.libraryPath, query: prompt, session: request.session, at }, registry_js_1.resolveLibrary, request.emxReceipt)
         if (response) {
             const lines = response.context
             return lines.length ? { answer: { lines, output: hookProtocolOutput(request.host, request.event, lines) },
@@ -151,7 +151,16 @@ for (const [name, pin] of Object.entries(pins)) {
     }
     ` + guard)
     const prompt = 'const operation = () => promptRecallOutcome({'
-    text = replaceOnce(text, prompt, prompt + '\n                    session: body.session_id,')
+    const begin = 'let outcome;\n            let observation;'
+    text = replaceOnce(text, begin, begin + `
+            const emxReceipt = name === 'UserPromptSubmit'
+                ? await import('../emx/hosts/bridge.mjs').then(b => b.beginDelivery(host)).catch(() => null) : null;`)
+    text = replaceOnce(text, prompt, prompt + '\n                    emxReceipt, session: body.session_id,')
+    const reminders = 'const reminders = await reminderLines();\n            if (reminders.length)'
+    text = replaceOnce(text, reminders, `const reminders = await reminderLines();
+            if (outcome.reasonCode === "HOOK_RECALL_ANSWERED" || outcome.reasonCode === "HOOK_RECALL_NO_HITS")
+                await emxReceipt?.finish(outcome.answer?.lines ?? []);
+            if (reminders.length)`)
   }
   if (name === 'einzbern') {
     const admission = 'const codexAdmission = values["codex-admission"] === undefined ? undefined :'
@@ -160,12 +169,22 @@ for (const [name, pin] of Object.entries(pins)) {
               .then(module => module.observeCodex(projectPath)).catch(() => undefined) : undefined) :`)
     const start = 'const { authorityState, result, state, cards, scopeExcerptBytes, perPromptBytes, metadataOnly, languageAnswer } = await readRecallQuery(workspace, query, {'
     text = replaceOnce(text, start, `const bridge = await import('../emx/hosts/bridge.mjs').catch(() => null)
-    const response = await bridge?.cliAttempt(values)
+    const emxReceipt = values.view === 'preview' ? null : bridge?.beginDelivery('cli')
+    const response = await bridge?.cliAttempt(values, emxReceipt)
     if (response) {
         io.write((0, index_js_1.canonicalJson)(response))
+        await emxReceipt?.finish(response.context)
         return
     }
     ` + start)
+    const nativeCandidates = 'userKnowledgeReasonCode: cards.stores.user.reasonCode\n        }));\n        return;\n    }\n    if (result.explanation !== undefined)'
+    text = replaceOnce(text, nativeCandidates, nativeCandidates.replace('return;', 'await emxReceipt?.finish(context, result.indexed);\n        return;'))
+    const agentOutput = 'requiredBytes: bytes\n        }));\n        return;\n    }\n    io.write((0, index_js_1.canonicalJson)({\n        schemaVersion: "tcrn.recall.v1"'
+    text = replaceOnce(text, agentOutput, agentOutput.replace('return;', `const withheld = bytes > runtime_output_limit_js_1.AGENT_OUTPUT_MAX_BYTES;
+        await emxReceipt?.finish(withheld ? [] : context, result.indexed, withheld);
+        return;`))
+    const fullOutput = 'perPromptBytes,\n        context\n    }));\n}\nasync function runRecallCommand'
+    text = replaceOnce(text, fullOutput, fullOutput.replace('\n}', '\n    await emxReceipt?.finish(context, result.indexed);\n}'))
     const cli = 'async function runCliUnobserved(arguments_, io) {'
     text = replaceOnce(text, cli, cli + `
     if (arguments_.length === 1 && arguments_[0] === 'emx-codex-admission') {

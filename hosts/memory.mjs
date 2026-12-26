@@ -180,7 +180,7 @@ async function handle(req) {
   if (!primed && req.slot === 'W') {
     return { epoch: gen.epoch, response: { suggestions: [], fallback: 'index_building',
       headEventHash: gen.header.headEventHash, governanceReview: gen.header.governanceReview },
-      diagnostic: { route: 'deferred', slot: 'W', reason: 'index_building' } }
+      diagnostic: { route: 'deferred', slot: 'W', head: gen.header.headEventHash, reason: 'index_building' } }
   }
   requireValue(primed, 'index_building')
   const predict = runtime => decide(gen, runtime, { ...req, at, limit }, start)
@@ -188,7 +188,11 @@ async function handle(req) {
   requireValue(enabled() && gen.valid(), 'snapshot_changed')
   const trace = output.trace
   const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
-    policy: trace.applied_mode, selection: trace.model.selection,
+    policy: trace.applied_mode, selection: trace.model.selection, modelReason: trace.model.reason,
+    indexedCount: trace.model.indexed, selectedCount: trace.model.selected.length,
+    ...(req.slot === 'R' ? { pinnedCount: trace.mandatory.length, packedCount: output.response.context.length,
+      packedBytes: output.result.bytes, outputReason: output.response.reasonCode }
+      : { suggestionCount: output.response.suggestions.length }),
     inference_ms: trace.model.elapsed_ms + (trace.model.retry?.elapsed_ms ?? 0), count: trace.model.indexed, model: trace.model.bundle_id }
   return { epoch: req.epoch, response: output.response, diagnostic, sent(bytes) {
     if (!current || current !== recorder()) return

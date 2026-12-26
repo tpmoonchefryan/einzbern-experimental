@@ -1,5 +1,12 @@
 # Einzbern Experimental
 
+## 6.0.0-experimental.4 (development)
+
+- Recheck English and Chinese retrieval after weak lexical support. Use frozen E5, a bounded shortlist and the engine's active successor links. Keep explicit references and byte limits authoritative.
+- Retry transient W draft failures within a shared deadline. Require the same library, project and user store on every attempt. Preserve deferrals and fail closed on invalid responses.
+- Measure candidate entries and UTF-8 bytes at CLI and hook output. Separate client delivery, server emission and external acknowledgement. Keep persistent telemetry off by default.
+- Add paired synthetic CPU experiments, concurrent CLI load tests and disposable-device checks. Model files and the library format remain unchanged.
+
 ## 6.0.0-experimental.3 (development)
 
 - Default resident R to frozen E5 with lexical, symbol and eligible title matching. Retain the earlier learned policies as explicit comparisons.

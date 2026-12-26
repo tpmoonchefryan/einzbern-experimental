@@ -29,6 +29,15 @@ class AssistedScores(unittest.TestCase):
         self.assertEqual(lex.matches("参考 termA alpha bravo charlie delta echo foxtrot", [0]), [])
         self.assertFalse(lex.score("termA 参考", [1, 2])[-1])
 
+    def test_common_words_alone_cannot_suppress_mixed_language_recheck(self):
+        rows = [{"text": "ordinary system report about office hours"} for _ in range(24)]
+        rows.append({"text": "invoices include prepaid fees"})
+        index = cpu.LexicalIndex(rows)
+        query = "ordinary system report on new invoices with prepaid fees"
+        self.assertEqual(index.matches(query, [0, 24]), [0, 24])
+        self.assertEqual(index.matches(query, [0, 24], discount_common=True), [24])
+        self.assertEqual(index.matches("ordinary system report", [0], discount_common=True), [0])
+
     def test_index_matches_reference_after_exclusions(self):
         candidates = [{"text": text} for text in (
             "工具 Alpha CLI alpha alpha alpha repo/path", "命令行 --flag 连接", "quiet", "Beta.baz")]

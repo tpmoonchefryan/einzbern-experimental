@@ -94,6 +94,12 @@ export class Journal {
     return db
   }
 
+  // A client can finish before the asynchronous server journal flushes. Use
+  // a distinct event stream and correlate by sourceTrace, never by row order.
+  recordDelivery(metrics) {
+    if (this.canWrite()) this.#append(randomUUID(), 'R', [['delivery', metrics]], new Date().toISOString())
+  }
+
   enqueue(output, meta = {}) {
     if (!this.canWrite()) return
     if (this.#queue.length >= this.capacity) {
@@ -159,6 +165,7 @@ export class Journal {
         insert.run(eventId, id, ++seq, parent, at, slot, kind, JSON.stringify(payload))
         parent = eventId
       }
+      requireValue(this.canWrite(), 'telemetry_disabled')
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -221,6 +228,11 @@ export class Journal {
     const from = new Date(Date.now() - days * 86400000).toISOString()
     const rows = this.db.prepare(`SELECT trace_id,kind,payload FROM events WHERE at>=?
       AND kind IN ('opportunity','decision','emit','ack','action','feedback','read','cost') ORDER BY at,seq`).all(from)
+    const delivered = this.db.prepare(`SELECT
+      count(*) AS requests, coalesce(sum(json_extract(payload,'$.empty')),0) AS empty,
+      coalesce(sum(json_extract(payload,'$.deliveredCount')),0) AS entries,
+      coalesce(sum(json_extract(payload,'$.deliveredBytes')),0) AS bytes
+      FROM events WHERE at>=? AND kind='delivery'`).get(from)
     const tasks = new Map()
     const feedback = []
     for (const row of rows) {
@@ -232,7 +244,7 @@ export class Journal {
     const complete = [...tasks.values()].filter(t => t.opportunity && t.decision && t.emit)
     const times = complete.map(t => t.cost?.elapsed_ms).filter(Number.isFinite).sort((a, b) => a - b)
     const percentile = p => times[Math.ceil(p * times.length) - 1] ?? null
-    return { from, traces: complete.length, incomplete: tasks.size - complete.length,
+    return { from, delivered: { ...delivered }, traces: complete.length, incomplete: tasks.size - complete.length,
       emitted: complete.filter(t => t.emit.status === 'sent').length, ack_unknown: complete.filter(t => !t.ack).length,
       read_evidence: complete.filter(t => t.read).length, action_evidence: complete.filter(t => t.action).length,
       fallback: complete.filter(t => t.decision.fallback).length, disagreements: complete.filter(t =>

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
+import { semanticChoice } from './semantic.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
 const advicePools = new WeakMap()
@@ -55,6 +56,14 @@ export async function decide(generation, runtime, req, start = performance.now()
         chosen = [match.ref]
         focus = 'confirmed_tool'
       }
+    }
+  }
+  if (read && mode === 'fusion' && !chosen.length && !hard.named.length && !hard.pins.length &&
+      prediction.abstain && prediction.reason_code === 'NO_TERM_SUPPORT') {
+    const recovery = semanticChoice(prediction.cross_language, pool, hard.links, n)
+    if (recovery) {
+      chosen = recovery.refs
+      focus = recovery.reason
     }
   }
   let response

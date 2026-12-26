@@ -4,6 +4,8 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { delivery } from '../traces/delivery.mjs'
+import { advise } from './advisory.mjs'
 import { consent, setTelemetry } from '../traces/consent.mjs'
 
 export const directory = join(homedir(), '.local/share/emx')
@@ -59,16 +61,22 @@ async function send(request, timeout = 900) {
 // Each invocation proves both project binding and source identity independently.
 // On a cache miss publish the validated projection once over the private pipe.
 export async function hosted(request, resolveCurrent, allowPins = false) {
+  if (request.slot === 'W') return advise(options => requestOnce(request, resolveCurrent, false, options))
+  return requestOnce(request, resolveCurrent, allowPins)
+}
+
+async function requestOnce(request, resolveCurrent, allowPins, advice) {
   if (process.env.EINZBERN_HOME && process.env.EINZBERN_HOME !== device) throw Error('different_device')
   const { bindingFor, sourceProof, confirmScope } = await import('../engine/identity.mjs')
   const binding = await bindingFor(request, resolveCurrent)
   const proof = await sourceProof(binding, device)
+  advice?.checkScope(binding, proof)
   const { cwd, workspace, ...fields } = request
   const meta = { ...fields, project: binding.entry.projectId, workspaceId: binding.libraryId, epoch: proof.key }
   if (!consent(directory)) delete meta.session
   // T starts a separate CPU worker only after opt-in. Keep the interactive
   // recall deadline independent of the first shadow event.
-  const timeout = request.slot === 'W' ? 60000 : request.slot === 'T' ? 15000 : 1000
+  const timeout = request.slot === 'T' ? 15000 : 1000
   let generation
   async function project() {
     const { buildGeneration } = await import('../engine/generation.mjs')
@@ -80,11 +88,11 @@ export async function hosted(request, resolveCurrent, allowPins = false) {
   try {
     if (allowPins && process.env.EMX_NATIVE_RECALL === '1') throw Error('rules_selected')
     try {
-      reply = await send(meta, timeout)
+      reply = await send(meta, advice?.remaining() ?? timeout)
     } catch (error) {
       if (error.message !== 'need_projection') throw error
       const { publication } = await import('../engine/generation.mjs')
-      reply = await send({ ...meta, projection: publication(await project()) }, Math.max(timeout, 6500))
+      reply = await send({ ...meta, projection: publication(await project()) }, advice?.remaining() ?? Math.max(timeout, 6500))
     }
   } catch (error) {
     if (!allowPins || request.slot !== 'R' || existsSync(join(device, 'user-disabled')) ||
@@ -94,7 +102,8 @@ export async function hosted(request, resolveCurrent, allowPins = false) {
     const response = pinnedResponse(await project(), request)
     if (!response) throw error
     reply = { epoch: proof.key, response, diagnostic: { route: 'rules-pinned', slot: 'R',
-      head: response.headEventHash, reason: safeReason(error), count: response.context.length } }
+      head: response.headEventHash, reason: safeReason(error), packedCount: response.context.length,
+      packedBytes: Buffer.byteLength(response.context.join('\n')), count: response.context.length } }
   }
   if (reply.epoch !== proof.key) throw Error('snapshot_changed')
   await confirmScope(request, resolveCurrent, binding, proof, device)
@@ -106,7 +115,13 @@ function safeReason(error) {
   return /^[A-Za-z_]{1,64}$/u.test(text) ? text : 'service_unavailable'
 }
 
-export async function attempt(request, resolveCurrent) {
+export function beginDelivery(host) {
+  if (process.env.EINZBERN_HOME && process.env.EINZBERN_HOME !== device) return null
+  const debug = process.env.EMX_DIAGNOSTIC === '1' ? data => process.stderr.write(JSON.stringify(data) + '\n') : null
+  return delivery(directory, host, debug)
+}
+
+export async function attempt(request, resolveCurrent, receipt) {
   try {
     const answer = await hosted({ ...request, slot: 'R' }, resolveCurrent, true)
     const r = answer.response
@@ -114,14 +129,14 @@ export async function attempt(request, resolveCurrent) {
         r.governanceReview?.targetProjectId !== request.project ||
         !Array.isArray(r.context) || !r.context.every(line => typeof line === 'string') ||
         !Number.isSafeInteger(r.perPromptBytes) || Buffer.byteLength(r.context.join('\n')) > r.perPromptBytes) return
-    if (process.env.EMX_DIAGNOSTIC === '1') process.stderr.write(JSON.stringify(answer.diagnostic) + '\n')
+    receipt?.source(answer.diagnostic)
     return r
   } catch (error) {
-    if (process.env.EMX_DIAGNOSTIC === '1') process.stderr.write(JSON.stringify({ route: 'native', slot: 'R', native: true, reason: safeReason(error) }) + '\n')
+    receipt?.source({ route: 'native', slot: 'R', native: true, reason: safeReason(error) })
   }
 }
 
-export async function cliAttempt(values) {
+export async function cliAttempt(values, receipt) {
   const supported = ['workspace', 'at', 'query', 'project-id', 'view', 'limit', 'status']
   if (Object.keys(values).some(k => !supported.includes(k)) || values.view !== 'candidates' ||
       !values['project-id'] || (values.status && values.status !== 'valid') ||
@@ -129,7 +144,7 @@ export async function cliAttempt(values) {
       !(Math.abs(Date.now() - Date.parse(values.at)) < 30000) ||
       (values.limit !== undefined && !/^[1-9]\d*$/u.test(values.limit))) return
   return attempt({ cwd: process.cwd(), host: 'cli', project: values['project-id'], workspace: values.workspace,
-    query: values.query, at: values.at, limit: Number(values.limit ?? 8) })
+    query: values.query, at: values.at, limit: Number(values.limit ?? 8) }, undefined, receipt)
 }
 
 export async function manual(args) {

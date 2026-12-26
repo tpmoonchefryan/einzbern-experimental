@@ -138,14 +138,23 @@ class LexicalIndex:
             indices, frequency = zip(*hits)
             self.terms[word] = (np.array(indices, dtype=np.intp), np.array(frequency, dtype=np.int8))
 
-    def matches(self, text, candidates):
+    def matches(self, text, candidates, *, discount_common=False):
         words = {w for w in tokenize_bilingual(text) if len(w) >= 2} - FUNCTION_WORDS
         # Require more support from one passage as queries get longer.
         threshold = 3 if len(words) >= 8 else min(len(words), 2)
         if not threshold:
             return []
-        return [i for i in candidates
-                if len(words.intersection(tokenize_bilingual(self.rows[i]["text"]))) >= threshold]
+
+        def enough(i):
+            overlap = words.intersection(tokenize_bilingual(self.rows[i]["text"]))
+            if len(overlap) < threshold:
+                return False
+            if not discount_common or len(overlap) * 2 >= len(words):
+                return True
+            # Widely repeated boilerplate alone cannot establish support in a large pool.
+            return sum(len(self.terms[t][0]) * 5 < self.size for t in overlap) >= threshold
+
+        return [i for i in candidates if enough(i)]
 
     def score(self, text, include=None):
         # IDF and normalization are defined on the surviving optional pool after pins.

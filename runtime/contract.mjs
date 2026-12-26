@@ -83,6 +83,21 @@ export function validatePrediction(request, output, expectedBundle) {
   } else {
     requireValue(output.abstain || ranked.size > 0, 'empty_prediction')
   }
+  if (output.cross_language !== undefined) {
+    const evidence = output.cross_language
+    requireValue(request.slot === 'R' && output.abstain && output.reason_code === 'NO_TERM_SUPPORT' &&
+      Array.isArray(evidence) && evidence.length <= 12 && evidence.every((item, i) =>
+        ranked.has(item?.ref) && Number.isFinite(item.score) && Math.abs(item.score) <= 1.000001 &&
+        ((item.dense === undefined && item.gap === undefined) ||
+          (i === 0 && Number.isFinite(item.dense) && Math.abs(item.dense) <= 1.000001 &&
+            Number.isFinite(item.gap) && item.gap >= 0 && item.gap <= 2.000002)) &&
+        ((item.pair_floor === undefined && item.pair_gap === undefined) ||
+          (i === 0 && evidence.length > 1 && Number.isFinite(item.pair_floor) &&
+            Math.abs(item.pair_floor) <= 1.000001 && Number.isFinite(item.pair_gap) &&
+            item.pair_gap >= 0 && item.pair_gap <= 2.000002)) &&
+        (!i || item.score <= evidence[i - 1].score)) &&
+      new Set(evidence.map(item => item.ref)).size === evidence.length, 'invalid_semantic_evidence')
+  }
   const selected = output.conformal_selected_refs
   if (selected !== undefined) {
     requireValue(Array.isArray(selected) && selected.every(ref => ranked.has(ref)) &&

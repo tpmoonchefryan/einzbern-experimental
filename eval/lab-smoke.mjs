@@ -2,6 +2,7 @@
 // Run the installed payload, including the actual CPU worker, on a synthetic library.
 // Usage: node eval/lab-smoke.mjs ENGINE.community.tar.gz SHA256 MODEL.tar.zst
 import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -68,6 +69,10 @@ try {
     const r = call(['recall',...flags,'--at',now(),'--view','candidates','--query','LAB-INIT-1'], extra)
     const text = r.value.context.join('\n')
     assert.equal(r.diagnostic?.route, route, JSON.stringify(r.diagnostic))
+    assert.equal(r.diagnostic.deliveredCount, r.value.context.length)
+    assert.equal(r.diagnostic.deliveredBytes, Buffer.byteLength(text))
+    assert.equal(r.diagnostic.empty, false)
+    if (route === 'model') assert.equal(r.diagnostic.indexedCount, r.diagnostic.count)
     assert(text.includes(work) && text.includes(current) && !text.includes(original+'#D1'))
     assert.equal(r.value.governanceReview.targetProjectId, p)
     assert(Buffer.byteLength(text) <= r.value.perPromptBytes)
@@ -152,6 +157,77 @@ try {
   assert(!existsSync(join(app,'events.sqlite')))
   // Only this temporary synthetic device opts in. No host events or private text.
   assert.equal(e('emx-telemetry','on').resident,true)
+  const measured = []
+  const check = (response, route, lines, host = 'cli') => {
+    const diag = response.diagnostic
+    assert.equal(diag?.route, route, JSON.stringify(diag))
+    const metrics = { host, route, deliveredCount: lines.length,
+      deliveredBytes: Buffer.byteLength(lines.join('\n')), empty: !lines.length }
+    assert.equal(diag.deliveredCount, metrics.deliveredCount)
+    assert.equal(diag.deliveredBytes, metrics.deliveredBytes)
+    assert.equal(diag.empty, metrics.empty)
+    if (route !== 'native') assert.equal(diag.packedCount, metrics.deliveredCount)
+    measured.push(metrics)
+  }
+  const probe = (q, extra = {}) => call(['recall', ...flags, '--at', now(), '--view', 'candidates', '--query', q], extra)
+  const pinned = probe('LAB-INIT-1')
+  assert(pinned.value.context.length >= 2)
+  check(pinned, 'model', pinned.value.context)
+  const offline = probe('LAB-INIT-1', { EMX_NATIVE_RECALL:'1' })
+  check(offline, 'rules-pinned', offline.value.context)
+  const native = probe('xyznomatch78240', { EMX_NATIVE_RECALL:'1' })
+  check(native, 'native', native.value.context)
+  for (const view of [[], ['--view', 'agent']]) {
+    const r = call(['recall', ...flags, '--at', now(), ...view, '--query', 'LAB-INIT-1'])
+    assert(!r.diagnostic.overBudget)
+    check(r, 'native', r.value.context)
+  }
+  const preview = call(['recall', ...flags, '--at', now(), '--view', 'preview', '--query', 'LAB-INIT-1'])
+  assert.equal(preview.diagnostic, null)
+  if (policy === 'fusion') {
+    const miss = probe('xyznomatch78240')
+    assert(miss.diagnostic.indexedCount > 0 && miss.diagnostic.deliveredCount === 0)
+    check(miss, 'model', [])
+  }
+  for (const host of ['codex', 'antigravity', 'claude-code', 'kiro']) {
+    const prompt = 'LAB-INIT-1'
+    const request = { cwd, prompt, hook_event_name: 'UserPromptSubmit' }
+    const vars = { ...env, EINZBERN_HOST: host }
+    if (host === 'kiro') vars.USER_PROMPT = prompt
+    if (host === 'claude-code') vars.CLAUDE_PROJECT_DIR = cwd
+    if (host === 'antigravity') Object.assign(request, {
+      lastUserInput: prompt, invocationNum: 0, hook_event_name: 'PreInvocation',
+    })
+    const r = spawnSync(process.execPath, [join(device, 'engine/hook.mjs'), 'user-prompt-submit'],
+      { input: JSON.stringify(request), env: vars, cwd, timeout: 30000, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    const injected = host === 'kiro' ? r.stdout : host === 'antigravity'
+      ? JSON.parse(r.stdout).injectSteps[0].systemMessage.systemMessage
+      : JSON.parse(r.stdout).hookSpecificOutput.additionalContext
+    for (const line of pinned.value.context) assert(injected.includes(line))
+    const diagnostic = JSON.parse(r.stderr.trim().split('\n').at(-1))
+    check({ diagnostic }, 'model', pinned.value.context, host)
+  }
+  const snapshots = () => {
+    const db = new DatabaseSync(join(app, 'events.sqlite'), { readOnly: true })
+    try {
+      return db.prepare("SELECT payload FROM events WHERE kind='delivery' ORDER BY rowid").all()
+        .map(row => JSON.parse(row.payload))
+    } finally { db.close() }
+  }
+  const receipts = snapshots()
+  assert.equal(receipts.length, measured.length)
+  assert.equal(receipts[0].sourceTrace, pinned.diagnostic.trace)
+  assert(!JSON.stringify(receipts).includes('LAB-INIT-1'))
+  for (const [i, fields] of measured.entries()) {
+    for (const [k, v] of Object.entries(fields)) assert.equal(receipts[i][k], v)
+  }
+  const review = call(['review', '--days', '1'], {}, join(rt, 'emx')).value
+  assert.deepEqual(review.delivered, {
+    requests: measured.length, empty: measured.filter(row => row.empty).length,
+    entries: measured.reduce((n, row) => n + row.deliveredCount, 0),
+    bytes: measured.reduce((n, row) => n + row.deliveredBytes, 0),
+  })
   const event = { session:'synthetic',event_features:{host:'codex',turn_idx:1,turns_since_last_recall:1,
     prev_tool_error:false,error_streak:0,already_shown_count:1,has_recall_output:true,new_min_ids_in_output:1} }
   const shadow = call(['emx-event'],{},cli,JSON.stringify(event)).value.response
@@ -160,9 +236,10 @@ try {
   assert.equal(e('emx-event').response.recorded,false)
   await stop()
   recall('rules-pinned')
+  assert.deepEqual(snapshots(), receipts)
   console.log(JSON.stringify({version,policy,syntheticHandoff:Boolean(card),platform:process.platform,arch:process.arch,serviceReady:true,
     indexes:warm.indexes,read:'model',write:'model',successorAfterChange:true,offlinePins:true,
-    concurrent:parallel.length,shadowT:true,telemetry:false,linuxIsolation:process.platform==='linux' ? 'verified':'not-applicable'}))
+    concurrent:parallel.length,deliveryChecks:measured,shadowT:true,telemetry:false,linuxIsolation:process.platform==='linux' ? 'verified':'not-applicable'}))
 } finally {
   await stop()
   scratch.remove()

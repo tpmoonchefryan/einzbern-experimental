@@ -17,6 +17,10 @@ PUBLIC = len(sys.argv) > 2 and sys.argv[2] == "--release"
 CONFIG = json.loads(Path("config.json").read_text()) if PUBLIC else {}
 cpu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cpu)
+semantic_spec = importlib.util.spec_from_file_location("emx_semantic", Path(__file__).with_name("semantic.py"))
+semantic = importlib.util.module_from_spec(semantic_spec)
+semantic_spec.loader.exec_module(semantic)
+cross_language = semantic.CrossLanguage()
 FROZEN = Path("onnx_exports/frozen_e5_small_doc_encoder")
 NAMES = {"r1": "R__prod_v1_r_lora_B", "r2": "R__prod_v2_r_lora_B_soup3_wise07",
          "w1": "W__prod_v1_dual_dora_C_kl"}
@@ -166,8 +170,8 @@ class Retriever:
                     sessions.pop(self.document, None)
                 prepared.clear()
                 lexical_index = cpu.LexicalIndex(candidates) if mode in ("assisted", "fusion") else None
-                prepared[key] = (candidates, docs, lexical_index)
-            candidates, docs, lexical_index = prepared[key]
+                prepared[key] = (candidates, docs, lexical_index, {})
+            candidates, docs, lexical_index, semantic_cache = prepared[key]
             if skip:
                 omitted = set(skip)
                 include = [i for i, row in enumerate(candidates) if row["ref"] not in omitted]
@@ -199,12 +203,21 @@ class Retriever:
             if self.profile != "frozen" or lexical_index is None:
                 raise ValueError("unsupported fusion policy")
             raw, symbols, supported = lexical_index.score(req["input_text"], include)
-            score = cpu.fusion_scores(score, raw, symbols)
+            dense = score
+            score = cpu.fusion_scores(dense, raw, symbols)
             order = np.argsort(-score, kind="stable")
             top = order[:3]
             visible = top if include is None else [include[i] for i in top]
-            matches = lexical_index.matches(req["input_text"], visible) if supported else []
+            discount = req["slot"] == "R" and not skip and len(candidates) >= 24
+            matches = lexical_index.matches(req["input_text"], visible,
+                                            discount_common=discount) if supported else []
             abstain = not matches
+            if abstain and req["slot"] == "R" and not skip:
+                def encode(texts):
+                    return cpu.encode_onnx(session(self.query), self.tokenizer,
+                                           [self.query_prefix + t for t in texts], min(self.length, 320))
+                extra["cross_language"] = cross_language.evidence(
+                    req["input_text"], query[0], dense, candidates, encode, semantic_cache)
             if req["slot"] == "W":
                 extra["matched_refs"] = [lexical_index.rows[i]["ref"] for i in matches]
             extra["unsupported"] = abstain
