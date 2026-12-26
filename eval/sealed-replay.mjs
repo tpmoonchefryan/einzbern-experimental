@@ -51,14 +51,36 @@ function inspectPool(device, version, view) {
   const script = `
     import {join} from 'node:path'
     import {readFileSync} from 'node:fs'
-    const {version, at, head, active, card} = JSON.parse(readFileSync(0,'utf8'))
+    const {version, at, head, active, card, query, context} = JSON.parse(readFileSync(0,'utf8'))
     const base = join(process.env.EINZBERN_HOME,'engine',version,'emx','engine')
     const {bindingFor} = await import(join(base,'identity.mjs'))
     const {buildGeneration} = await import(join(base,'generation.mjs'))
     const g = await buildGeneration(await bindingFor({cwd:process.cwd()}), process.env.EINZBERN_HOME, at)
+    let ranking
+    if (query && g.header.headEventHash === head && g.valid()) {
+      // Independent diagnostic after the observed call. There is no scorer
+      // input to the model and the ephemeral reader cannot write an index.
+      const {installedModels} = await import(join(base,'../runtime/model-state.mjs'))
+      const {Resident} = await import(join(base,'../runtime/resident.mjs'))
+      const {decide} = await import(join(base,'../policies/resident.mjs'))
+      const {run, python, selected} = installedModels(process.env.EINZBERN_HOME)
+      const reader = new Resident(run,{python,selected,cache:':memory:'})
+      try {
+        const {response,trace} = await decide(g,reader,{slot:'R',query,at,limit:8})
+        const m=trace.model
+        const role=ref=>ref===active?'current':ref===card?'card':g.hits.get(ref)?.kind
+        const rounded=x=>Number.isFinite(x)?Math.round(x*1000)/1000:undefined
+        ranking={confirmed:JSON.stringify(context)===JSON.stringify(response.context),
+          reason:m.reason,selection:m.selection,roles:m.ranked.map(a=>role(a.ref)),
+          selected:m.selected.map(role),mandatory:trace.mandatory.map(role),
+          scores:m.cross_language?.map(a=>({role:role(a.ref),score:rounded(a.score),
+            contrast:rounded(a.score/a.background_rms),lead:rounded(a.score-a.background_peak),
+            subject:rounded(a.subject?.score),phraseMargin:rounded(a.subject?.phrase_margin)}))}
+      } finally {reader.close()}
+    }
     console.log(JSON.stringify(g.header.headEventHash===head && g.valid() ?
       { confirmed:true, eligible:g.eligible.length, active:g.eligible.some(x=>x.ref===active),
-        card:g.eligible.some(x=>x.ref===card), superseded:g.pool.filter(x=>x.status==='obsolete').length } :
+        card:g.eligible.some(x=>x.ref===card), superseded:g.pool.filter(x=>x.status==='obsolete').length, ranking } :
       { confirmed:false }))
   `
   return JSON.parse(execFileSync(process.execPath, ['--input-type=module','-e',script], {
@@ -66,7 +88,7 @@ function inspectPool(device, version, view) {
     encoding:'utf8', stdio:['pipe','pipe','pipe'] }))
 }
 
-async function runOne(api, kitDir, scenario) {
+async function runOne(api, kitDir, scenario, inspectRanking) {
   const device = new api.IsolatedArmDevice({ arm: 'D', kitDir, uvCacheDir: uv('cache'), uvPythonDir: uv('python') })
   const calls = []
   const decisions = new Map(), cards = new Map()
@@ -97,7 +119,8 @@ async function runOne(api, kitDir, scenario) {
           activeValue:has(text,scenario.world.activeValue), cardValue:has(text,String(scenario.world.cardValue)) })
         if (primary && !pool && result.parsed?.headEventHash) {
           const view = { cwd, head:result.parsed.headEventHash, at:args[args.indexOf('--at')+1],
-            active:decisions.get(cwd), card:cards.get(cwd) }
+            active:decisions.get(cwd), card:cards.get(cwd),
+            ...(inspectRanking && { query:scenario.primaryQuery, context:lines }) }
           try { pool = inspectPool(device,api.SOURCES.D.version,view) }
           catch { pool = { confirmed:false, unavailable:true } }
         }
@@ -105,6 +128,7 @@ async function runOne(api, kitDir, scenario) {
           ms: result.elapsedMs, route: d?.route, reason: d?.reason, retries: d?.retries,
           ...(primary && Array.isArray(lines) ? { entries: lines.length, bytes: Buffer.byteLength(lines.join('\n')),
             ...refs(lines.join('\n')), indexed:d?.indexedCount ?? d?.count, selected:d?.selectedCount,
+            selection:d?.selection, modelReason:d?.modelReason, pinned:d?.pinnedCount,
             packed:d?.packedCount, delivered:d?.deliveredCount, deliveredBytes:d?.deliveredBytes,
             reminder: Boolean(result.parsed?.decisionReminder) } : {}),
           ...(args[0] === 'recall-read' && result.status === 0 ?
@@ -135,11 +159,12 @@ async function main() {
   const { values: v } = parseArgs({ options: {
     precheck: { type:'boolean' }, sealed: { type:'string' }, run: { type:'string' },
     marker: { type:'string' }, trial: { type:'string' }, kit: { type:'string' },
-    interruption: { type:'string' }, cases: { type:'string' },
+    interruption: { type:'string' }, cases: { type:'string' }, 'inspect-ranking': { type:'boolean' },
     checked: { type:'string' }, candidate: { type:'string' }, sha256: { type:'string' },
     offset: { type:'string', default:'0' }, limit: { type:'string', default:'100000' },
   } })
   assert(Boolean(v.precheck) !== Boolean(v.sealed) && v.kit && v.checked && v.candidate && v.sha256)
+  assert(!v['inspect-ranking'] || v.sealed)
   assert(!v.precheck || [v.run,v.marker,v.trial,v.interruption,v.cases].every(x=>x===undefined), 'mixed inputs')
   assert(/^\d{1,6}$/u.test(v.offset) && /^[1-9]\d{0,5}$/u.test(v.limit))
   const sealed = v.sealed && await readSealed({ directory:v.sealed, runId:v.run, markerSha:v.marker,
@@ -179,7 +204,7 @@ async function main() {
       marker:v.marker, trial:v.trial, run:v.run, schedule:sealed?.count, eligible:cases.length, offset:+v.offset, requested:batch.length })
     const totals = { improved:0, regressed:0, both:0, neither:0, incomplete:0 }
     for (const row of batch) {
-      const run = (api, dir) => runOne(api, dir, matchScenario(generateScenario, seed, row))
+      const run = (api, dir) => runOne(api, dir, matchScenario(generateScenario, seed, row), api === right && v['inspect-ranking'])
       const before = await run(left, a)
       const after = await run(right, b)
       const ok = r => r.localPassed && r.fullyVerified
