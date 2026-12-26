@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { handoff, simulate, verifyHandoff } from './colab-case.mjs'
@@ -100,6 +100,23 @@ try {
     card = created.id
   }
   const head = recall('rules-pinned')
+  // The packaged W entry must observe the normal disable switch. No live
+  // device is involved. Check this before starting the disposable service.
+  const marker = join(device, 'user-disabled')
+  writeFileSync(marker, '', { flag: 'wx' })
+  for (const kind of ['minutes','card']) {
+    const disabled = call(['emx-advise',kind],{},cli,'private-sentinel-never-echo')
+    assert.equal(disabled.value.reasonCode, 'USER_DISABLED')
+    assert.equal(disabled.value.enabled, false)
+    assert(!disabled.diagnostic && !JSON.stringify(disabled.value).includes('private-sentinel'))
+  }
+  unlinkSync(marker)
+  const planFile = join(home, 'plan.json')
+  writeFileSync(planFile, JSON.stringify({backupGroupId:'7'.repeat(32),hostname:'test',
+    selection:[{kind:'setting',key:'injection.perPromptBytes'}]}), {flag:'wx'})
+  const plan = e('config-backup-plan', '--project', cwd, '--request', planFile, '--at', now())
+  assert.equal(plan.manifest.sourceVersion.engineVersion,version)
+  assert.match(plan.manifest.sourceVersion.artifactIdentity.sha256,/^[a-f0-9]{64}$/u)
   // Failed CLI calls must preserve nonzero exit status, including when no service is reachable.
   for (const args of [['emx-advise', 'minutes'], ['emx-advise', 'card'], ['emx-warm', '--wait']]) {
     for (const enabled of ['0', '1']) {
@@ -167,6 +184,10 @@ try {
   assert.equal(advice.value.diagnostic.route,'model')
   assert.equal(advice.value.diagnostic.policy, 'lora')
   assert.equal(advice.value.response.headEventHash,head)
+  assert(advice.value.diagnostic.workerTiming.queueMs >= 0 && advice.value.diagnostic.timings.request >= 0)
+  const quiet = call(['emx-advise','minutes'], {EMX_DIAGNOSTIC:'0'}, cli, 'Check contract two')
+  assert.deepEqual(quiet.value,{response:advice.value.response})
+  assert(!quiet.diagnostic)
   const parallel = await Promise.all(Array.from({ length: 4 }, () =>
     promisify(execFile)(process.execPath, [cli,'recall',...flags,'--at',now(),'--view','candidates','--query','LAB-INIT-1'],
       {env,cwd,encoding:'utf8',timeout:30000})))

@@ -1,6 +1,6 @@
 # Mana Orchestrate Experimental
 
-[Einzbern Experimental](https://github.com/tpmoonchefryan/einzbern-experimental) 的配套 Skill，当前公开预发行版本为 `{{version}}`。
+[Einzbern Experimental](https://github.com/tpmoonchefryan/einzbern-experimental) 的配套 Skill，本源码对应版本为 `{{version}}`。
 
 仓库名标识实验分发渠道。唯一的 Skill 名为 mana-orchestrate，先读当前引擎版本，再选择工作流。两个渠道共用设备入口。保留此仓用于历史发行证明、分发绑定和配套版本验签。[公开发行记录](https://github.com/tpmoonchefryan/mana-orchestrate-experimental/releases)中的签名版本才可联网安装。
 

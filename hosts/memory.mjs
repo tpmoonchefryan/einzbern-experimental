@@ -3,6 +3,8 @@ import { createServer } from 'node:net'
 import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { projectionGate } from './projections.mjs'
+import { admission } from './admission.mjs'
 import { prepare } from '../engine/generation.mjs'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
 import { labPath, labRoot } from '../engine/lab.mjs'
@@ -26,18 +28,17 @@ if (process.platform === 'linux') {
 }
 const released = installedModels(home)
 if (!released) throw new ReplayError('verified_model_required')
-const createModel = readPolicy => new Resident(released.run, { python: released.python, readPolicy,
+const createModel = (readPolicy, adviceOnly = false) => new Resident(released.run, { python: released.python, readPolicy, adviceOnly,
   selected: released.selected, cache: join(directory, 'index.sqlite'), timeoutMs: 1800000 })
 // Startup choice only. Socket requests cannot change the policy or the W/T paths.
 const reader = createModel(process.env.EMX_RECALL_POLICY)
-let writer
-let writing = 0
-let release
+const writers = new Map()
 const projects = new Map()
+const publishing = projectionGate()
 const secret = randomBytes(32)
 let telemetry
 let ready = false
-let count = 0
+const accept = admission()
 
 function recorder() {
   const generation = consent(directory)
@@ -75,55 +76,58 @@ async function resolveScope(req) {
 
 function lookup(req, key) {
   const existing = projects.get(key)
-  if (existing?.epoch === req.epoch && existing.valid()) return existing
+  if (existing && existing.epoch === req.epoch && existing.valid()) return existing
   if (!req.projection) throw new ReplayError('need_projection')
   const data = req.projection
   requireValue(data.workspaceId === req.workspaceId && data.epoch === req.epoch && data.projectId === req.project &&
     data.header.workspaceId === req.workspaceId && data.header.governanceReview?.targetProjectId === req.project &&
     data.header.headEventHash && data.header.governanceReview.reasonCode !== 'GOVERNANCE_INCOMPLETE',
     'invalid_projection')
-  const epoch = req.epoch
   const expires = data.expires ?? Infinity
-  const gen = prepare(data, () => projects.get(key)?.epoch === epoch && Date.now() <= expires)
+  const gen = prepare(data, () => projects.get(key) === gen && Date.now() <= expires)
   if (projects.size >= 12 && !projects.has(key)) projects.delete(projects.keys().next().value)
   gen.index = createIndex(gen, (slot, pool, id, kind) => {
     const prime = runtime => runtime.projected(slot, key, pool, 'warm', new Date().toISOString(), id, [], kind)
-    return slot === 'R' ? prime(reader) : withWriter(prime)
+    return slot === 'R' ? prime(reader) : withWriter(kind, prime)
   })
   projects.set(key, gen)
+  publishing.published(key, gen.epoch)
   if (telemetry) telemetry.stats.rebuilds++
   return gen
 }
 
-async function withWriter(fn) {
-  clearTimeout(release)
-  writing++
+// Minutes and cards use different models. Keep an ordered pipe per model,
+// so a slow minutes queue never holds up independent card requests.
+async function withWriter(kind, fn) {
+  requireValue(kind === 'minutes' || kind === 'card', 'invalid_write_kind')
+  let entry = writers.get(kind)
+  if (!entry) {
+    entry = { runtime: createModel(undefined, true), active: 0 }
+    writers.set(kind, entry)
+  }
+  clearTimeout(entry.timer)
+  entry.active++
   try {
-    writer ??= createModel()
-    return await fn(writer)
+    return await fn(entry.runtime)
   } finally {
-    writing--
-    if (!writing) releaseWriter()
+    if (!--entry.active) {
+      entry.timer = setTimeout(() => {
+        writers.delete(kind)
+        entry.runtime.close()
+      }, 45000)
+      entry.timer.unref()
+    }
   }
 }
 
-function releaseWriter() {
-  clearTimeout(release)
-  release = setTimeout(() => {
-    writer?.close()
-    writer = undefined
-  }, 45000)
-  release.unref()
-}
-
-async function handle(req) {
+async function handle(req, socket) {
   const start = performance.now()
   requireValue(req.version === version && typeof req.id === 'string', 'version_mismatch')
   const current = recorder()
   if (req.slot === 'status') return { response: {
     enabled: enabled(), pid: process.pid, uptime: Math.round(process.uptime()), telemetry: Boolean(current),
     ready, serviceReady: ready, readPolicy: reader.readPolicy, writePolicies,
-    modelVersion: released.selected.version, writer: Boolean(writer),
+    modelVersion: released.selected.version, writer: writers.size > 0,
     ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
       head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid(),
@@ -131,6 +135,15 @@ async function handle(req) {
   } }
   requireValue(enabled() && ['R', 'W', 'T', 'warm'].includes(req.slot), 'inactive')
   const key = await resolveScope(req)
+  if (req.slot === 'W') {
+    requireValue(typeof req.epoch === 'string' && /^[a-f0-9]{64}$/u.test(req.epoch), 'invalid_request')
+    if (req.abandon) {
+      requireValue(typeof req.abandon === 'string' && req.abandon.length === 36, 'invalid_request')
+      publishing.abandoned(key, req.epoch, req.abandon, req.changed === true)
+      return { response: {} }
+    }
+    requireValue(['minutes','card'].includes(req.kind), 'invalid_write_kind')
+  }
   if (req.slot === 'T') {
     const silent = { epoch: req.epoch, response: { action: 'silent', recorded: false } }
     if (!current || current !== recorder()) return silent
@@ -165,6 +178,21 @@ async function handle(req) {
     req.query.trim() && !req.query.includes('\0') && req.query.isWellFormed() &&
     typeof req.host === 'string' && ['codex', 'antigravity', 'claude-code', 'kiro', 'devin',
       'opencode', 'dsh', 'cli'].includes(req.host), 'invalid_request')
+  let sharedProjection = false
+  if (req.slot === 'W' && !req.projection) {
+    const current = projects.get(key)
+    if (!current || current.epoch !== req.epoch || !current.valid()) {
+      const other = publishing.wait(key, req.epoch, req.id)
+      if (other) {
+        const result = await other
+        requireValue(enabled(), 'inactive')
+        requireValue(result === 'published', result)
+        sharedProjection = true
+      }
+    }
+  }
+  // A leader can fail or be superseded before a waiter resumes. The ordinary
+  // lookup rechecks the exact epoch and expiry and requests a rebuild on miss.
   const gen = lookup(req, key)
   const at = req.at || new Date().toISOString()
   const limit = req.limit ?? 8
@@ -173,8 +201,9 @@ async function handle(req) {
   // Hooks cannot deliver an explicit cross-project review. Keep that on the
   // original path and preserve the full CLI evidence on supported requests.
   if (req.host !== 'cli') requireValue(!gen.header.governanceReview.references.length, 'targeted_review')
-  if (req.slot === 'W') requireValue(['minutes','card'].includes(req.kind), 'invalid_write_kind')
   const kind = req.slot === 'R' ? 'R' : req.kind
+  const timing = req.slot === 'W' && req.profile === true ? { sharedProjection } : undefined
+  const waiting = timing && performance.now()
   const primed = await gen.index.wait(kind, req.slot === 'R' ? 500 : 3000)
   requireValue(gen.valid() && enabled(), 'snapshot_changed')
   if (!primed && req.slot === 'W') {
@@ -183,11 +212,18 @@ async function handle(req) {
       diagnostic: { route: 'deferred', slot: 'W', head: gen.header.headEventHash, reason: 'index_building' } }
   }
   requireValue(primed, 'index_building')
-  const predict = runtime => decide(gen, runtime, { ...req, at, limit }, start)
-  const output = await (req.slot === 'R' ? predict(reader) : withWriter(predict))
+  if (timing) timing.indexMs = Math.round((performance.now() - waiting) * 100) / 100
+  const execution = req.slot === 'W' ? { timing, check() {
+    requireValue(enabled(), 'inactive')
+    requireValue(!socket.destroyed, 'service_closed')
+    requireValue(gen.valid(), 'snapshot_changed')
+  } } : undefined
+  const predict = runtime => decide(gen, runtime, { ...req, at, limit }, start, execution)
+  const output = await (req.slot === 'R' ? predict(reader) : withWriter(kind, predict))
   requireValue(enabled() && gen.valid(), 'snapshot_changed')
   const trace = output.trace
   const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
+    ...(timing && { workerTiming: timing }),
     policy: trace.applied_mode, selection: trace.model.selection, modelReason: trace.model.reason,
     indexedCount: trace.model.indexed, selectedCount: trace.model.selected.length,
     ...(req.slot === 'R' ? { pinnedCount: trace.mandatory.length, packedCount: output.response.context.length,
@@ -206,17 +242,17 @@ async function handle(req) {
 }
 
 const server = createServer(socket => {
-  if (count >= 24) return socket.destroy()
-  count++
-  socket.once('close', () => { count-- })
+  const ticket = accept()
+  if (!ticket) return socket.destroy()
+  socket.once('close', ticket.release)
   socket.on('error', () => socket.destroy())
   socket.setTimeout(65000, () => socket.destroy())
   let raw = ''
   socket.setEncoding('utf8')
   async function answer(chunk) {
+    if (!ticket.extend(chunk.length)) return socket.destroy()
     raw += chunk
-    if (raw.length > 32 * 1024 * 1024) return socket.destroy()
-    if (!raw.includes('\n')) return
+    if (!chunk.includes('\n')) return
     socket.off('data', answer)
     let id
     try {
@@ -226,7 +262,7 @@ const server = createServer(socket => {
       requireValue(got.length === 32 && timingSafeEqual(got, tag), 'invalid_sender')
       const req = JSON.parse(body)
       id = req.id
-      const { sent, ...result } = await handle(req)
+      const { sent, ...result } = await handle(req, socket)
       if (socket.destroyed) return
       const line = JSON.stringify({ id, version, ok: true, ...result }) + '\n'
       socket.end(line, () => sent?.(Buffer.byteLength(line)))
@@ -266,7 +302,10 @@ server.listen(socketPath, () => {
 })
 function close() {
   reader.close()
-  writer?.close()
+  for (const entry of writers.values()) {
+    clearTimeout(entry.timer)
+    entry.runtime.close()
+  }
   telemetry?.timing?.close()
   telemetry?.journal.close()
   server.close(() => process.exit(0))

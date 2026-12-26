@@ -15,6 +15,10 @@ import numpy as np
 spec = importlib.util.spec_from_file_location("emx_cpu", Path(__file__).with_name("cpu.py"))
 PUBLIC = len(sys.argv) > 2 and sys.argv[2] == "--release"
 CONFIG = json.loads(Path("config.json").read_text()) if PUBLIC else {}
+# Two ordered W workers share the previous four-thread CPU allocation.
+# Keep R, T and offline evaluation on their original settings.
+ADVICE_ONLY = PUBLIC and sys.argv[3:] == ["--advice-only"]
+THREADS = 2 if ADVICE_ONLY else 4
 cpu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cpu)
 semantic_spec = importlib.util.spec_from_file_location("emx_semantic", Path(__file__).with_name("semantic.py"))
@@ -31,10 +35,21 @@ histories = {}
 prepared = {}
 
 
+def advice_gelu(x):
+    """Keep the reference input precision and Python libm for every element."""
+    source = np.ascontiguousarray(x / math.sqrt(2.0))
+    if source.dtype not in (np.dtype("float32"), np.dtype("float64")):
+        return cpu.gelu(x)
+    # Avoid two full object arrays and their per-value Python allocations.
+    values = memoryview(source.ravel())
+    y = np.fromiter(map(math.erf, values), dtype=np.float64, count=source.size)
+    return 0.5 * x * (1.0 + y.reshape(x.shape))
+
+
 def gelu_function():
     library = Path(__file__).with_name("erf.dylib")
     if not library.exists():
-        return cpu.gelu
+        return advice_gelu if ADVICE_ONLY else cpu.gelu
     vector_erf = ctypes.CDLL(str(library)).emx_erf
     vector_erf.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     vector_erf.restype = None
@@ -78,7 +93,7 @@ def rank_and_abstain(q, docs, obsolete, head):
 
 def session(path):
     if path not in sessions:
-        sessions[path] = cpu.make_session(path, 4)
+        sessions[path] = cpu.make_session(path, THREADS)
     return sessions[path]
 
 
@@ -168,7 +183,11 @@ class Retriever:
                 docs, encoded = index.matrix(self, candidates, scope)
                 if self.document != self.query:
                     sessions.pop(self.document, None)
-                prepared.clear()
+                # One projection per profile, mirroring the parent. Keep both W
+                # indexes across alternating card and minute requests.
+                for previous in list(prepared):
+                    if previous[0] == self.profile:
+                        del prepared[previous]
                 lexical_index = cpu.LexicalIndex(candidates) if mode in ("assisted", "fusion") else None
                 prepared[key] = (candidates, docs, lexical_index, {})
             candidates, docs, lexical_index, semantic_cache = prepared[key]

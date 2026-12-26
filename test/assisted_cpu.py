@@ -13,6 +13,21 @@ spec.loader.exec_module(cpu)
 
 
 class AssistedScores(unittest.TestCase):
+    def test_advice_gelu_exact_for_noncontiguous_views_and_singletons(self):
+        module = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
+        worker = importlib.util.module_from_spec(module)
+        module.loader.exec_module(worker)
+        rng = np.random.default_rng(882713)
+        for dtype in [np.float32, np.float64]:
+            batch = rng.normal(size=(138, 128)).astype(dtype)
+            batch[0, :6] = [-0., 0., 1e-30, -1e-27, 1e6, -1e8]
+            for data in [batch, batch[::-1, ::2], batch[:1, :1], batch.T, batch[0]]:
+                observed = worker.advice_gelu(data)
+                expected = cpu.gelu(data)
+                self.assertEqual(observed.dtype, expected.dtype)
+                self.assertEqual(observed.shape, expected.shape)
+                self.assertEqual(observed.tobytes(), expected.tobytes())
+
     def test_fusion_needs_no_adapter_and_card_matches_are_local(self):
         lex = cpu.LexicalIndex([{"text": "termA 参考"}, {"text": "other"}, {"text": "参"}])
         raw, sym, ok = lex.score("termA 参考")

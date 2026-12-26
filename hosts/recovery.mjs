@@ -7,7 +7,7 @@ const reasons = new Set([...transient, 'inactive', 'scope_mismatch', 'unsafe_sou
   'different_device', 'private_socket_required', 'invalid_request', 'invalid_projection', 'targeted_review',
   'unregistered_project', 'service_deadline', 'service_unavailable', 'rules_selected', 'response_too_large',
   'wrong_reply', 'invalid_advice', 'invalid_recall', 'invalid_warm', 'index_failed', 'index_deadline',
-  'unverified_library', 'native_settings_required', 'cards_incomplete', 'invalid_budget', 'inference_timeout',
+  'unverified_library', 'native_settings_required', 'cards_incomplete', 'invalid_budget', 'inference_timeout', 'projection_lost',
   'mandatory_over_budget', 'mandatory_exceeds_limit', 'unresolved_successor', 'outside_linux_lab', 'EACCES', 'ENOENT', 'ECONNREFUSED', 'EMFILE', 'EAGAIN'])
 const stages = new Set(['binding', 'inventory', 'request', 'projection', 'publish', 'verify', 'poll', 'backoff'])
 const delays = [25, 75, 200]
@@ -36,16 +36,31 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
     original ??= scope
     if (scope.some((v, i) => v !== original[i])) throw Error('scope_mismatch')
   }
-  const mark = value => { stage = stages.has(value) ? value : 'unknown' }
-  const stats = () => ({ attempts, retries, retryDetails, stage, elapsedMs: Math.max(0, Math.round(now() - started)) })
+  // Only fixed stage names and elapsed durations can reach a diagnostic.
+  const timings = slot === 'W' && process.env.EMX_DIAGNOSTIC === '1' ? {} : null
+  let prior = started
+  const mark = value => {
+    if (timings) {
+      const tick = now()
+      if (stage) timings[stage] = (timings[stage] ?? 0) + Math.max(0, tick - prior)
+      prior = tick
+    }
+    stage = stages.has(value) ? value : 'unknown'
+  }
+  const stats = () => {
+    mark(stage)
+    return { attempts, retries, retryDetails, stage, elapsedMs: Math.max(0, Math.round(now() - started)),
+      ...(timings && { timings: Object.fromEntries(Object.entries(timings).map(([k, ms]) => [k, Math.round(ms * 100) / 100])) }) }
+  }
   try {
     for (;;) {
       remaining()
       attempts++
-      stage = 'binding'
+      mark('binding')
       let checked = false
       const entered = now()
-      const retryable = error => attempts <= delays.length && transient.has(safeReason(error))
+      const retryable = error => attempts <= delays.length && (transient.has(safeReason(error)) ||
+        (slot === 'W' && safeReason(error) === 'projection_lost'))
       let reason
       try {
         const reply = await run({ remaining, mark, retryable,
@@ -63,7 +78,7 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
       const waitMs = Math.min(remaining(), delay + randomInt(delay))
       retries.push(reason)
       retryDetails.push({ stage, reason, elapsedMs: Math.round(now() - entered), waitMs })
-      stage = 'backoff'
+      mark('backoff')
       await pause(waitMs)
     }
   } catch (error) {

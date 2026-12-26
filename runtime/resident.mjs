@@ -48,14 +48,18 @@ export class Resident {
   #verified = new Set()
   #tail = Promise.resolve()
   #closed = false
-  #prepared
+  // The writer alternates minutes and cards. Retain one immutable projection
+  // per model profile, never a draft or a prior prediction.
+  #prepared = new Map()
   #readPolicy
+  #adviceOnly
 
   get readPolicy() { return this.#readPolicy }
 
-  constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock, readPolicy = defaultReadPolicy } = {}) {
+  constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock, readPolicy = defaultReadPolicy, adviceOnly = false } = {}) {
     requireValue([defaultReadPolicy, 'lora', 'assisted'].includes(readPolicy), 'invalid_read_policy')
     this.#readPolicy = readPolicy
+    this.#adviceOnly = adviceOnly
     this.run = run && resolve(run)
     this.cache = cache
     this.python = python
@@ -94,20 +98,27 @@ export class Resident {
 
   // Private, immutable pool from a verified engine generation. Callers on the
   // public socket cannot submit candidate records, identifiers or a generation.
-  projected(slot, scope, candidates, query, at, traceId, skip = [], kind) {
+  projected(slot, scope, candidates, query, at, traceId, skip = [], kind, execution) {
     requireValue(slot === 'R' || slot === 'W', 'invalid_slot')
     const mode = projectedMode(slot, kind, this.#readPolicy)
     const profile = chooseProfile(slot, mode)
     const bundle = this.#bundle(profile, mode)
+    const timing = execution?.timing
+    const entered = timing && performance.now()
     const call = async () => {
-      const old = this.#prepared
+      if (timing) timing.queueMs = Math.round((performance.now() - entered) * 100) / 100
+      // Check after queueing. Never spend CPU on a draft for a generation
+      // already replaced or a caller that left while waiting for this pipe.
+      execution?.check?.()
+      const old = this.#prepared.get(profile)
       const hit = old?.candidates === candidates && old.scope === scope && old.slot === slot && old.mode === mode
+      if (timing) timing.poolHit = Boolean(hit)
       const generation = hit ? old.generation : randomUUID()
       const row = { slot, trace_id: traceId, input_text: query, as_of: at }
       const request = hit ? row : modelInput({ ...row, candidates })
+      this.#prepared.delete(profile)
       const result = await this.#send({ id: randomUUID(), revision: this.#revision(slot, profile), profile,
         bundle, request, scope, mode, generation, skip })
-      this.#prepared = { slot, scope, candidates, generation, mode }
       const omit = new Set(skip)
       const pool = skip.length ? candidates.filter(c => !omit.has(c.ref)) : candidates
       if (pool.length) {
@@ -120,15 +131,18 @@ export class Resident {
         delete result.order
         delete result.scores
       }
-      return validatePrediction({ ...row, candidates: pool }, result, bundle)
+      const validated = validatePrediction({ ...row, candidates: pool }, result, bundle)
+      this.#prepared.set(profile, { slot, scope, candidates, generation, mode })
+      return validated
     }
     const result = this.#tail.then(call)
-    this.#tail = result.catch(() => { this.#prepared = undefined })
+    this.#tail = result.catch(() => {})
     return result
   }
 
   async #send(message) {
     requireValue(!this.#closed, 'runtime_closed')
+    requireValue(!this.#adviceOnly || message.request.slot === 'W', 'request_mismatch')
     requireValue(this.run, 'missing_run')
     try {
       if (this.python && !this.#verified.has('public')) {
@@ -155,6 +169,7 @@ export class Resident {
     if (!this.python) mkdirSync(local, { recursive: true, mode: 0o700 })
     const args = ['-I', '-B', '-u', worker, this.cache]
     if (this.python) args.push('--release')
+    if (this.python && this.#adviceOnly) args.push('--advice-only')
     const child = spawn(this.python || join(local, 'cpu/bin/python'), args, {
       cwd: this.run, stdio: ['pipe', 'pipe', 'ignore'],
       env: { HOME: local, HF_HUB_OFFLINE: '1', TOKENIZERS_PARALLELISM: 'false' },
@@ -186,7 +201,7 @@ export class Resident {
   }
 
   #stop(code) {
-    this.#prepared = undefined
+    this.#prepared.clear()
     const child = this.#child
     this.#child = undefined
     this.#verified.clear()

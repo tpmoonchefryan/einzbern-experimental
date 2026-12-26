@@ -112,6 +112,19 @@ cpSync(join(base, 'NOTICE'), join(dest, 'NOTICE'))
 const kernel = join(overlay, 'runtime/erf')
 if (!portable && process.platform === 'darwin') execFileSync('/usr/bin/cc', ['-O3', '-Wall', '-Wextra', '-dynamiclib', '-install_name',
   '@loader_path/erf.dylib', kernel + '.c', '-o', kernel + '.dylib'])
+// Reading a binding must still validate the entire registry and the library
+// manifest. The two project graph helpers are only used on registration.
+// Keep the original checks there without loading the full query graph on W.
+const registry = join(overlay, core, 'packages/core/src/registry.js')
+let registrySource = readFileSync(registry, 'utf8')
+for (const [name, module] of [['chainIdentity','chain-identity'],['projectLineage','project-scope']]) {
+  const line = 'import { ' + name + ' } from "./' + module + '.js";'
+  registrySource = replaceOnce(registrySource, line, '')
+  const registration = 'export async function registerLibrary(input, home) {'
+  registrySource = replaceOnce(registrySource, registration,
+    registration + '\n    const { ' + name + ' } = await import("./' + module + '.js");')
+}
+writeFileSync(registry, registrySource)
 const knowledge = join(overlay, core, 'packages/core/src/knowledge-core.js')
 writeFileSync(knowledge, crest(readFileSync(knowledge, 'utf8')))
 for (const module of ['codex-peer-batch.js', 'codex-peer-hooks.js']) {
@@ -217,6 +230,20 @@ for (const [name, pin] of Object.entries(pins)) {
         io.write(JSON.stringify(answer) + '\\n')
         return
     }`)
+  }
+  if (name === 'einzbern') {
+    // Keep the backup identity check bound to the real executing module.
+    // Both that module and the canonical entry must be in the verified tree.
+    text = replaceOnce(text, '(0, node_path_1.basename)(modulePath) !== "einzbern.mjs"',
+      '(0, node_path_1.basename)(modulePath) !== "einzbern-core.mjs"')
+    text = replaceOnce(text, 'if (version !== index_js_1.FRAMEWORK_VERSION)',
+      'if (version !== ' + JSON.stringify(version) + ')')
+    text = replaceOnce(text, 'engineVersion: index_js_1.FRAMEWORK_VERSION,\n        engineCommit: null,',
+      'engineVersion: version,\n        engineCommit: null,')
+    text = replaceOnce(text, 'if (!first.entries.some((entry) => entry.path === "scripts/einzbern.mjs"))',
+      'if (!["scripts/einzbern.mjs", "scripts/einzbern-core.mjs"].every(path => first.entries.some(entry => entry.path === path)))')
+    writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), text, { flag: 'wx' })
+    text = readFileSync(join(base, 'scripts/entry.mjs'), 'utf8')
   }
   writeFileSync(path, text)
 }

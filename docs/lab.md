@@ -44,6 +44,19 @@ node eval/advisory-load.mjs "$archive" "$digest" "$models" 3 "" R
 node eval/advisory-load.mjs "$archive" "$digest" "$models" 3 "" W
 ```
 
+### W 延迟对照
+
+在同一台设备交替运行两个已核验的安装包，每组开始前预热，轮换先后顺序。每臂使用独立的临时设备。以下变量均指本地文件及其已核实的 SHA-256，输出目录必须尚未创建。包文件名用版本号加 .community.tar.gz。轮次为正偶数。若任一臂失败，保留原始记录并返回非零退出码。
+
+```sh
+EMX_LOAD_DRAFTS=unique EMX_LOAD_LEVELS=24,32,48 node eval/advisory-paired.mjs \
+  "$old" "$old_digest" "$new" "$new_digest" "$models" "$out" 8
+```
+
+设置 EMX_LOAD_COLD=1 会在每组预热后先替代一次决定，使源快照失效。它不模拟操作系统冷启动。EMX_LOAD_BANK 指定最多 8192 条无关合成决定。EMX_LOAD_KIND 可取 mixed、minutes 或 card。EMX_LOAD_WRITES 控制变更组在同一库依次提交多少次替代决定，EMX_LOAD_WRITE_DELAY 是拉起该批客户端后首次提交的延迟毫秒数。不是每个请求都会经历整串写入。独立统计变更组与稳定组，不将跨越写入的观测记作唯一库头验证。写入确认后发起额外读回。失败、误返、无效引用和已知库头以外的响应都要保留。
+
+在通过清单核查的 1.0.0 权重目录中，用该环境的 Python 3.11 执行 `python -IB "$repo/eval/advisory-parity.py"`。此项核对两条 CPU 路径的实际向量与模型输出，仅使用合成数据。上述对照不计入 24 小时正式结果。
+
 ### 失败案例配对复放
 
 仅使用已校验的 X3-r1 交接 tar、原版 v2 控制器副本和本地 .4 包。checked 下需有 harness 目录的 controller、scenarios、scorer、persistence、recover 五个 mjs 文件和 bundle/eval/trial.mjs。工具在临时目录验证并复制所需模块，固定输入、模型和评分器，只替换候选版本与摘要。每个案例两边各用独立空库，按相同脚本重建。默认不接受输入，须明确选择模式。

@@ -3,13 +3,46 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 process.umask(0o077)
 const [archive, sha, models, repeats='2', installer, mode='W'] = process.argv.slice(2)
 assert(['R', 'W'].includes(mode))
+const levels=(process.env.EMX_LOAD_LEVELS || '1,4,8,16,24,32').split(',').map(Number)
+assert(levels.length && levels.every(n=>Number.isSafeInteger(n) && n>=1 && n<=64))
+assert(new Set(levels).size===levels.length)
+assert(['short','unique'].includes(process.env.EMX_LOAD_DRAFTS??'short'))
+const varied=process.env.EMX_LOAD_DRAFTS==='unique'
+const bank=Number(process.env.EMX_LOAD_BANK??0)
+assert(Number.isSafeInteger(bank) && bank>=0 && bank<=8192)
+const cold=process.env.EMX_LOAD_COLD==='1'
+const writes=Number(process.env.EMX_LOAD_WRITES??1)
+assert(Number.isSafeInteger(writes) && writes>=1 && writes<=12)
+const delayMs=Number(process.env.EMX_LOAD_WRITE_DELAY??80)
+assert(Number.isSafeInteger(delayMs) && delayMs>=0 && delayMs<=2000)
+const arm=process.argv[8]
+if(arm) assert(mode==='W' && ['A','B'].includes(arm) && process.send)
+async function barrier(step) {
+  if(!arm) return
+  const {promise,resolve,reject}=Promise.withResolvers()
+  const stopped=()=>reject(Error('pair disconnected'))
+  const resume=message=>resolve(message)
+  try {
+    process.once('disconnect',stopped)
+    process.once('message',resume)
+    process.send({step})
+    const answer=await promise
+    assert.equal(answer.step,step)
+    return answer
+  } finally {
+    process.off('disconnect',stopped)
+    process.off('message',resume)
+  }
+}
+const selectedKind=process.env.EMX_LOAD_KIND||'mixed'
+assert(['mixed','card','minutes'].includes(selectedKind))
 assert(archive && /^[a-f0-9]{64}$/.test(sha) && models && /^[1-9]\d?$/.test(repeats))
 const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
 const home = realpathSync(scratch.path)
@@ -26,12 +59,15 @@ function invoke(args, input='', file=cli) {
   return new Promise(resolveCall => {
     const child=execFile(process.execPath,[file,...args],{env,cwd,timeout:120000,maxBuffer:2**22},
       (error,out,err) => {
-        let body
+        let body, denied
+        if (error && args[0]==='minutes-record') {
+          try { denied=JSON.parse(err||out) } catch { /* fail setup below */ }
+        }
         try { body=JSON.parse(out) } catch { /* a failed call stays in the denominator */ }
         const reason=err.match(/(?:Error: |"error":\s*")([a-z_]{3,60})/u)?.[1]
         const line=err.split('\n').find(s=>s.startsWith('{"route"'))
         const diagnostic=line ? JSON.parse(line) : body?.diagnostic
-        resolveCall({body, diagnostic, status:error?.code??0, detail:error?(err||out).slice(-700):'', error:error ? reason ?? body?.reasonCode ?? 'exit_'+error.code : null})
+        resolveCall({body, denied, diagnostic, status:error?.code??0, detail:error?(err||out).slice(-700):'', error:error ? reason ?? body?.reasonCode ?? 'exit_'+error.code : null})
       })
     child.stdin.on('error',()=>{})
     child.stdin.end(input)
@@ -61,7 +97,30 @@ try {
     '--body','Limit retries to three.'])
   assert(card.localCommitted && card.verifiedReadback)
   let revision=0, prior
-  const decisions=[]
+  const decisions=[], background=new Set()
+  if(bank) {
+    const file=join(home,'synthetic-decisions.json')
+    for(let offset=0;offset<bank;offset+=2048){
+      const texts=Array.from({length:Math.min(bank-offset,2048)},(_,i)=>
+        'Station '+(i+offset)+' samples regional rainfall using rain gauge '+(17*(i+offset)+13)+'.')
+      writeFileSync(file,JSON.stringify(texts))
+      const args=['minutes-record',...flags,'--at',now(),'--actor','agent:lab',
+        '--external-key','SYN-MET-'+offset,'--title','Weather stations '+offset,'--summary','Regional observations',
+        '--decisions-file',file]
+      const attempt=await invoke(args)
+      let row=attempt.body
+      if(attempt.error) {
+        // Only independent, disjoint synthetic weather stations coexist.
+        const denial=attempt.denied
+        assert(denial, attempt.detail)
+        assert.equal(denial.reasonCode,'MINUTES_POSSIBLE_CONFLICT')
+        assert(denial.conflicts.length && denial.conflicts.every(ref=>background.has(ref)))
+        row=await checked([...args,'--coexists',denial.conflicts.join(',')])
+      }
+      assert(row.localCommitted && row.verifiedReadback)
+      texts.forEach((_,i)=>background.add(row.ids[0]+'#D'+(i+1)))
+    }
+  }
   async function mutate(){
     const n=++revision
     const row=await checked(['minutes-record',...flags,'--at',now(),'--actor','agent:lab',
@@ -87,46 +146,80 @@ try {
   const seen=new Set()
   const rows=[]
   let readbacks = 0
+  const checks=[]
+  function supported(body,diag,isCard) {
+    const resp=body?.response
+    const ok=Boolean(diag?.slot==='W' && diag.route==='model' &&
+      diag.policy===(isCard?'fusion':'lora') && diag.model===(isCard?'emx-1.0.0_frozen_e5_small_doc_encoder__fusion':'emx-1.0.0_W_prod_v1_dual_dora_C_kl__lora') &&
+      typeof diag.trace==='string' && diag.trace.length>=8 && !seen.has(diag.trace) &&
+      Number.isFinite(diag.inference_ms) && diag.inference_ms>=0 && diag.head &&
+      typeof diag.head==='string' && diag.head===resp?.headEventHash && resp.governanceReview?.targetProjectId===project &&
+      !resp.fallback && Array.isArray(resp.suggestions) && resp.suggestions.length<=3 &&
+      resp.suggestions.every(ref=>typeof ref==='string' && ref.length>0) &&
+      new Set(resp.suggestions).size===resp.suggestions.length && Number.isInteger(diag.count) &&
+      diag.count===(isCard ? 1 : background.size+1))
+    if(ok)seen.add(diag.trace)
+    return ok
+  }
   async function burst(n, changing, round){
     const warm=await checked(['emx-warm','--wait'])
-    const initial=await getState(), before=initial.headEventHash
+    if(cold) await mutate()
+    const initial=await getState(), before=initial.headEventHash, original=prior+'#D1'
     assert.equal(initial.projectId,project)
-    assert(before && warm.indexReady && before===warm.head)
+    assert(before && warm.indexReady && (cold ? before!==warm.head : before===warm.head))
     const begin=performance.now()
     const calls=Array.from({length:n},async(_,i)=>{
-      const isCard=(i+round)%2===0, kind=isCard?'card':'minutes'
+      const isCard=selectedKind==='mixed'?(i+round)%2===0:selectedKind==='card', kind=isCard?'card':'minutes'
       const relevant=isCard && (i+round)%4===0
       const draft=isCard ? relevant ? 'Batch transfer retry schedule' : 'Cumulonimbus clouds in a tropical cyclone' : 'Transport record audit'
+      const suffix=varied?' '+(i%2?'合成审阅批次':'synthetic sample')+' '+[round,n,Number(changing),i].join('-'):''
       const start=performance.now()
-      const {body,error,diagnostic:diag,status}=await invoke(['emx-advise',kind],draft)
+      const {body,error,diagnostic:diag,status}=await invoke(['emx-advise',kind],draft+suffix)
       const end=performance.now()
       const resp=body?.response
-      const valid=!error && diag?.slot==='W' && diag.route==='model' &&
-        diag.policy===(isCard?'fusion':'lora') && diag.model===(isCard?'emx-1.0.0_frozen_e5_small_doc_encoder__fusion':'emx-1.0.0_W_prod_v1_dual_dora_C_kl__lora') &&
-        typeof diag.trace==='string' && diag.trace.length>=8 && !seen.has(diag.trace) &&
-        Number.isFinite(diag.inference_ms) && diag.inference_ms>=0 &&
-        typeof diag.head==='string' && diag.head===resp?.headEventHash && Array.isArray(resp.suggestions) &&
-        resp.suggestions.every(ref=>typeof ref==='string' && ref.length>0) && diag.count>=resp.suggestions.length
-      if(valid)seen.add(diag.trace)
-      return {kind,end,status,ms:Math.round(end-start),head:diag?.head,valid,reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
+      const valid=!error && supported(body,diag,isCard)
+      return {kind,end,status,refs:valid?resp.suggestions:[],pool:diag?.count,ms:Math.round(end-start),head:diag?.head,valid,reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
+        clientMs:diag?.elapsedMs,serviceMs:diag?.service_ms,inferenceMs:diag?.inference_ms,
+        profile:diag?.timings,worker:diag?.workerTiming,retryDetails:diag?.retryDetails,
         attempts:diag?.attempts??null,retryReasons:diag?.retries??[],cardCorrect:isCard?Boolean(valid&&(relevant?resp.suggestions.includes(card.id):resp.suggestions.length===0)):null}
     })
-    const change=changing?sleep(80).then(mutate):null
+    const visible=new Map([[before, original]])
+    const change=changing?(async()=>{
+      await sleep(delayMs)
+      let committed
+      for(let i=0;i<writes;i++){
+        committed=await mutate()
+        if(i+1<writes)visible.set((await getState()).headEventHash,prior+'#D1')
+      }
+      return committed
+    })():null
     const [done,committed]=await Promise.all([Promise.all(calls),change])
     const state=await getState(), after=state.headEventHash
     assert(before && after && state.projectId===project)
     assert.equal(before!==after,changing)
-    for(const {head,end,...record} of done){
-      const unexpected=record.valid && head!==before && head!==after
-      const overlappingPrior=record.valid && changing && head===before && end>=committed
-      rows.push({...record,n,changing,round,unexpected,overlappingPrior,
-        evidence:!record.valid?'unverified':changing?'changed':unexpected?'mismatch':'verified'})
+    visible.set(after,prior+'#D1')
+    assert.equal(visible.size,changing?writes+1:1)
+    for(const {head,end,refs,...record} of done){
+      const unexpected=record.valid && !visible.has(head)
+      const overlappingPrior=record.valid && changing && head!==after && end>=committed
+      const validRefs=record.valid && refs.every(ref=>record.kind==='card' ? ref===card.id :
+        background.has(ref) || ref===visible.get(head))
+      rows.push({...record,n,changing,round,unexpected,overlappingPrior,validRefs,
+        evidence:!record.valid?'unverified':unexpected||!validRefs?'mismatch':changing?'changed':'verified'})
     }
     if (changing) {
       // Only requests begun after the mutation was acknowledged must see its new head.
-      const {body, error} = await invoke(['emx-advise','minutes'],'Transport record audit')
-      assert(!error && body.diagnostic.route === 'model' && body.response.headEventHash === after &&
-        body.diagnostic.head === after && body.response.suggestions.every(ref => ref.startsWith(prior + '#')))
+      for(const kind of ['minutes','card']){
+        const cardCheck=kind==='card'
+        const {body,error,diagnostic:diag}=await invoke(['emx-advise',kind],
+          cardCheck?'Batch transfer retry schedule':'Transport record audit')
+        const valid=!error && supported(body,diag,cardCheck) && diag.head===after &&
+          (cardCheck ? body.response.suggestions.length===1 && body.response.suggestions[0]===card.id :
+            body.response.suggestions.every(ref=>background.has(ref) || ref===prior+'#D1'))
+        checks.push({n,round,kind,valid,reason:valid?'ok':diag?.reason??error??'invalid_readback'})
+      }
+      const proof=await getState()
+      assert(proof.projectId===project && proof.headEventHash===after)
       readbacks++
     }
     console.error(version,round,n,changing,done.filter(r=>r.valid).length,Math.round(performance.now()-begin))
@@ -178,19 +271,28 @@ try {
     readbacks++
     console.error(version,round,n,changes,rows.slice(-n).filter(r=>r.valid).length,Math.round(performance.now()-begin))
   }
+  let step=0
   for(let round=0;round<Number(repeats);round++){
-    for(const n of [1,4,8,16,24,32]){
+    for(const n of levels){
       if(mode==='R'){
         for(const count of round%2?[2,1,0]:[0,1,2])await readBurst(n,count,round)
         continue
       }
-      for(const changing of round%2?[true,false]:[false,true]) await burst(n,changing,round)
+      for(const changing of round%2?[true,false]:[false,true]){
+        const turn=await barrier(step++)
+        await burst(n,changing,round)
+        if(arm) for(const row of rows.slice(-n))Object.assign(row,{arm,...turn})
+      }
     }
   }
+  await barrier(step)
   const final=(await checked(['emx-warm','--wait'])).head
   assert.equal(final,(await getState()).headEventHash)
   assert(!existsSync(join(app,'events.sqlite')))
-  console.log(JSON.stringify({version,sha,readbacks,rows}))
+  console.log(JSON.stringify({version,sha,readbacks,checks,levels,varied,bank,cold,delayMs,writes,selectedKind,rows}))
+  // The paired parent must receive both full denominators before setting its exit status.
+  if(!arm && (checks.some(c=>!c.valid) ||
+      rows.some(r=>!r.valid || r.unexpected || r.validRefs===false || r.cardCorrect===false)))process.exitCode=2
 } finally {
   if(service && service.exitCode===null && !service.signalCode){
     const end=once(service,'exit')
@@ -198,4 +300,5 @@ try {
     await end
   }
   scratch.remove()
+  if(arm && process.connected) process.disconnect()
 }

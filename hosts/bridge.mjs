@@ -48,7 +48,12 @@ async function send(request, timeout = 900) {
       if (!buffer.endsWith('\n')) return
       try {
         const msg = JSON.parse(buffer)
-        if (msg.id !== id || msg.version !== version || !msg.ok) return finish(Error(msg.error || 'wrong_reply'))
+        if (msg.id !== id || msg.version !== version) return finish(Error('wrong_reply'))
+        if (!msg.ok) {
+          const err = Error(msg.error || 'wrong_reply')
+          if (msg.error === 'need_projection') err.owner = id
+          return finish(err)
+        }
         finish(null, msg)
       } catch (err) { finish(err) }
     })
@@ -77,6 +82,7 @@ async function requestOnce(request, resolveCurrent, allowPins, control) {
   const { cwd, workspace, ...fields } = request
   const meta = { ...fields, project: binding.entry.projectId, workspaceId: binding.libraryId, epoch: proof.key }
   if (!consent(directory)) delete meta.session
+  if (request.slot === 'W' && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
   // T starts a separate CPU worker only after opt-in. Keep the interactive
   // recall deadline independent of the first shadow event.
   const timeout = request.slot === 'T' ? 15000 : 1000
@@ -97,10 +103,24 @@ async function requestOnce(request, resolveCurrent, allowPins, control) {
       reply = await send(meta, limit(timeout))
     } catch (error) {
       if (error.message !== 'need_projection') throw error
-      const { publication } = await import('../engine/generation.mjs')
-      const projection = publication(await project())
-      control?.mark('publish')
-      reply = await send({ ...meta, projection }, limit(Math.max(timeout, 6500)))
+      try {
+        const { publication } = await import('../engine/generation.mjs')
+        const projection = publication(await project())
+        control?.mark('publish')
+        reply = await send({ ...meta, projection }, limit(Math.max(timeout, 6500)))
+      } catch (failure) {
+        // Let other clients start fresh proofs immediately on a raced build.
+        // No draft, generation or error text is sent. A lost notice is bounded
+        // by the service lease and must never mask this caller's own error.
+        if (meta.slot === 'W' && error.owner) {
+          try {
+            await send({ slot: 'W', project: meta.project, workspaceId: meta.workspaceId,
+              epoch: meta.epoch, abandon: error.owner, changed: failure.message === 'snapshot_changed' },
+              Math.min(250, control.remaining()))
+          } catch { /* best effort */ }
+        }
+        throw failure
+      }
     }
   } catch (error) {
     if (control?.retryable(error) || !allowPins || request.slot !== 'R' || existsSync(join(device, 'user-disabled')) ||

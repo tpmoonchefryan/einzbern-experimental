@@ -18,7 +18,7 @@ export function forAdvice(generation, kind) {
 
 // Only this function turns ranked references into text. A native fallback gets
 // the original request, never a partially validated experimental response.
-export async function decide(generation, runtime, req, start = performance.now()) {
+export async function decide(generation, runtime, req, start = performance.now(), execution) {
   const { slot, query, kind, at, limit } = req
   const { header, projectId, workspaceId, coverage } = generation
   requireValue(slot === 'R' || slot === 'W', 'invalid_slot')
@@ -30,7 +30,8 @@ export async function decide(generation, runtime, req, start = performance.now()
   const pool = read ? generation.eligible : forAdvice(generation, kind)
   const id = randomUUID()
   const scope = workspaceId + '/' + projectId
-  const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind)
+  const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind,
+    ...(execution ? [execution] : []))
   const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
   const mode = projectedMode(slot, kind, runtime.readPolicy)
   const focusRead = read && (mode === 'fusion' || mode === 'assisted')

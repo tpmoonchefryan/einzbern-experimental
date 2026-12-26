@@ -2,6 +2,9 @@
 
 ## 6.0.0-experimental.4 (development)
 
+- Load the two W draft commands separately from the full CLI. Preserve the user switch and check both packaged entries in configuration backups.
+- Bound admission and in-flight projection builds. Validate the binding and snapshot again for every client, skip superseded queued work and keep minutes and cards on separate two-thread CPU workers.
+- Add paired CLI bursts and bytewise vector and ranking checks. Keep persistent collection off by default.
 - Retry R and index warmup against a fresh snapshot within the original binding. Keep a common deadline and bounded attempts.
 - Report structured failures and retries on demand. Keep decision reminders for empty historical queries separate from retrieved evidence.
 - Add isolated post-seal replay and local recovery ablations to the source checkout.
