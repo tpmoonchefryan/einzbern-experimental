@@ -18,6 +18,7 @@ const varied=process.env.EMX_LOAD_DRAFTS==='unique'
 const bank=Number(process.env.EMX_LOAD_BANK??0)
 assert(Number.isSafeInteger(bank) && bank>=0 && bank<=8192)
 const cold=process.env.EMX_LOAD_COLD==='1'
+const recheck=process.env.EMX_LOAD_RECHECK==='1'
 const writes=Number(process.env.EMX_LOAD_WRITES??1)
 assert(Number.isSafeInteger(writes) && writes>=1 && writes<=12)
 const delayMs=Number(process.env.EMX_LOAD_WRITE_DELAY??80)
@@ -84,6 +85,8 @@ try {
   const installed=await checked(['--version',resolve(archive).split('/').at(-1).replace('.community.tar.gz',''),'--archive',resolve(archive),'--sha256',sha,'--model-archive',resolve(models)],
     installer ? resolve(installer) : resolve(import.meta.dirname,'../skill/mana-orchestrate/scripts/install.mjs'))
   const version=installed.current.version
+  assert(installed.ok && installed.archiveSha256===sha &&
+    resolve(archive).endsWith('/'+version+'.community.tar.gz'))
   await checked(['init','--workspace',library,'--at',now(),'--project-name','Write lab','--project',cwd,'--cloud-hosted','false'])
   const getState=()=>checked(['rule-list','--project',cwd])
   const project=(await getState()).projectId
@@ -164,11 +167,12 @@ try {
   async function burst(n, changing, round){
     const warm=await checked(['emx-warm','--wait'])
     if(cold) await mutate()
+    const proofStart=performance.now()
     const initial=await getState(), before=initial.headEventHash, original=prior+'#D1'
     assert.equal(initial.projectId,project)
     assert(before && warm.indexReady && (cold ? before!==warm.head : before===warm.head))
     const begin=performance.now()
-    const calls=Array.from({length:n},async(_,i)=>{
+    const advise=async i=>{
       const isCard=selectedKind==='mixed'?(i+round)%2===0:selectedKind==='card', kind=isCard?'card':'minutes'
       const relevant=isCard && (i+round)%4===0
       const draft=isCard ? relevant ? 'Batch transfer retry schedule' : 'Cumulonimbus clouds in a tropical cyclone' : 'Transport record audit'
@@ -182,7 +186,8 @@ try {
         clientMs:diag?.elapsedMs,serviceMs:diag?.service_ms,inferenceMs:diag?.inference_ms,
         profile:diag?.timings,worker:diag?.workerTiming,retryDetails:diag?.retryDetails,
         attempts:diag?.attempts??null,retryReasons:diag?.retries??[],cardCorrect:isCard?Boolean(valid&&(relevant?resp.suggestions.includes(card.id):resp.suggestions.length===0)):null}
-    })
+    }
+    const calls=Array.from({length:n},(_,i)=>advise(i))
     const visible=new Map([[before, original]])
     const change=changing?(async()=>{
       await sleep(delayMs)
@@ -199,12 +204,28 @@ try {
     assert.equal(before!==after,changing)
     visible.set(after,prior+'#D1')
     assert.equal(visible.size,changing?writes+1:1)
+    const observedMs=Math.round(performance.now()-proofStart)
+    // One independent recheck of the *same draft* across a stable interval.
+    // Do not change the original result, replace an invalid reply, or repeat a mutation.
+    const repeat=changing && recheck ? await Promise.all(done.map((r,i)=>
+      r.valid && visible.has(r.head) ? advise(i) : null)) : null
+    const stable=repeat ? await getState() : state
+    const totalMs=Math.round(performance.now()-proofStart)
+    let index=0
     for(const {head,end,refs,...record} of done){
       const unexpected=record.valid && !visible.has(head)
       const overlappingPrior=record.valid && changing && head!==after && end>=committed
       const validRefs=record.valid && refs.every(ref=>record.kind==='card' ? ref===card.id :
         background.has(ref) || ref===visible.get(head))
-      rows.push({...record,n,changing,round,unexpected,overlappingPrior,validRefs,
+      const next=repeat?.[index++]
+      const checked=next && {
+        ms:next.ms,status:next.status,reason:next.reason,attempts:next.attempts,cardCorrect:next.cardCorrect,
+        evidence:!next.valid?'unverified':stable.projectId!==project?'mismatch':
+          stable.headEventHash!==after?'changed':next.head!==after ||
+          !next.refs.every(ref=>record.kind==='card'?ref===card.id:background.has(ref)||ref===prior+'#D1') ?
+            'mismatch':'verified',
+      }
+      rows.push({...record,n,changing,round,unexpected,overlappingPrior,validRefs,observedMs,totalMs,checked,
         evidence:!record.valid?'unverified':unexpected||!validRefs?'mismatch':changing?'changed':'verified'})
     }
     if (changing) {
@@ -289,10 +310,11 @@ try {
   const final=(await checked(['emx-warm','--wait'])).head
   assert.equal(final,(await getState()).headEventHash)
   assert(!existsSync(join(app,'events.sqlite')))
-  console.log(JSON.stringify({version,sha,readbacks,checks,levels,varied,bank,cold,delayMs,writes,selectedKind,rows}))
+  console.log(JSON.stringify({version,sha,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,rows}))
   // The paired parent must receive both full denominators before setting its exit status.
   if(!arm && (checks.some(c=>!c.valid) ||
-      rows.some(r=>!r.valid || r.unexpected || r.validRefs===false || r.cardCorrect===false)))process.exitCode=2
+      rows.some(r=>!r.valid || r.unexpected || r.validRefs===false || r.cardCorrect===false ||
+        (mode==='W' && recheck && r.changing && (r.checked?.evidence!=='verified' || r.checked.cardCorrect===false)))))process.exitCode=2
 } finally {
   if(service && service.exitCode===null && !service.signalCode){
     const end=once(service,'exit')

@@ -8,7 +8,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path'
 
 process.umask(0o077)
-const [oldFile, oldSha, newFile, newSha, model, dest, count='8'] = process.argv.slice(2)
+const [oldFile, oldSha, newFile, newSha, model, dest, count='8', oldInstaller='', newInstaller=''] = process.argv.slice(2)
 const repeats=Number(count)
 const levels=(process.env.EMX_LOAD_LEVELS??'24,32').split(',').map(Number)
 assert(oldFile && newFile && model && dest && /^\d+$/.test(count) && repeats>=2 && repeats<=98 && repeats%2===0)
@@ -22,7 +22,7 @@ function start(file,sha,arm) {
   const log=openSync(join(dest,arm+'.log'),'wx')
   try {
     const child=fork(join(import.meta.dirname,'advisory-load.mjs'),
-      [resolve(file),sha,resolve(model),String(repeats),'','W',arm],
+      [resolve(file),sha,resolve(model),String(repeats),arm==='A'?oldInstaller:newInstaller,'W',arm],
       {stdio:['ignore',output,log,'ipc'],env:{...process.env,EMX_LOAD_LEVELS:levels.join(',')}})
     workers.push({arm,child,sequence:on(child,'message',{close:['disconnect','exit']}),end:once(child,'close')})
   } finally {
@@ -62,7 +62,7 @@ try {
 const records=workers.map(w=>JSON.parse(readFileSync(join(dest,w.arm+'.json'),'utf8')))
 assert.equal(records[0].sha,oldSha)
 assert.equal(records[1].sha,newSha)
-for(const key of ['levels','varied','bank','cold','delayMs','writes','selectedKind','readbacks'])
+for(const key of ['levels','varied','bank','cold','recheck','delayMs','writes','selectedKind','readbacks'])
   assert.deepEqual(records[0][key],records[1][key],key)
 const rows=records.flatMap(r=>r.rows)
 const percentile=(values,p)=>values.slice().sort((a,b)=>a-b)[Math.ceil(p*values.length)-1]
@@ -71,6 +71,12 @@ function report(group) {
   const wall=group.map(r=>r.ms)
   assert(wall.every(ms=>Number.isFinite(ms) && ms>=0))
   return {total:group.length,valid:count(r=>r.valid && r.validRefs),errors:count(r=>!r.valid),unexpected:count(r=>r.unexpected),
+    unverified:count(r=>r.evidence==='unverified'),mismatch:count(r=>r.evidence==='mismatch'),
+    firstAttempt:count(r=>r.attempts===1 && r.valid && r.validRefs),
+    rechecked:count(r=>r.checked),verifiedRechecks:count(r=>r.checked?.evidence==='verified'),
+    badRechecks:count(r=>records[0].recheck && r.changing && (r.checked?.evidence!=='verified'||r.checked.cardCorrect===false)),
+    recheckMismatches:count(r=>r.checked?.evidence==='mismatch'),
+    burstReadbackP95:percentile(group.map(r=>r.observedMs),.95),burstWithRecheckP95:percentile(group.map(r=>r.totalMs),.95),
     badRefs:count(r=>r.valid && !r.validRefs),verified:count(r=>r.evidence==='verified'),changed:count(r=>r.evidence==='changed'),
     overlappingPrior:count(r=>r.overlappingPrior),recovered:count(r=>r.attempts>1 && r.valid),
     cardCorrect:count(r=>r.cardCorrect===true),cardWrong:count(r=>r.cardCorrect===false),
@@ -104,5 +110,5 @@ stats.deltaP95ms={pairs:deltas.length,slower:deltas.filter(x=>x>0).length,ties:d
 write('turns.json',turns)
 write('summary.json',stats)
 console.log(JSON.stringify({A:stats.A.total,B:stats.B.total,delta:stats.deltaP95ms}))
-if([stats.A,stats.B].some(s=>s.total.valid!==s.total.total || s.total.unexpected || s.total.cardWrong || s.badReadbacks))
+if([stats.A,stats.B].some(s=>s.total.valid!==s.total.total || s.total.unexpected || s.total.cardWrong || s.total.badRechecks || s.badReadbacks))
   process.exitCode=2
