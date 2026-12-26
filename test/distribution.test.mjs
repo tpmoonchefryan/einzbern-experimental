@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { archiveNames, checkAssets, checkTag, names, owner } from '../scripts/signing/statement.mjs'
-import { CHANNEL_VERSION, requiresOfficialSignature, verifyOfficial } from '../skill/mana-orchestrate-experimental/scripts/install.mjs'
+import { CHANNEL_VERSION, requiresOfficialSignature, verifyOfficial } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 const { name, version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
 

@@ -19,7 +19,7 @@ node "$engine" doctor --project "$PWD"
 以下仅适用于默认设备目录和已安装的匹配版本。模型由 Mana 随引擎获取，推理代码由已校验的引擎提供。使用专门的测试设备时不应接管日用的登录启动项。
 
 ```sh
-runtime="$HOME/.einzbern/engine/6.0.0-experimental.1/emx"
+runtime="$HOME/.einzbern/engine/6.0.0-experimental.2/emx"
 node "$runtime/scripts/models.mjs" status
 node "$runtime/scripts/models.mjs" verify
 ```
@@ -34,6 +34,14 @@ node "$engine" emx-telemetry status
 ```
 
 服务应返回 `ready` 和 `enabled`，新设备的 `telemetry` 应为 false。网络驱动器上的记忆由已授权的前台引擎读取并复核。后台进程不会主动扫描用户的云端盘。诊断输出可能包含设备信息，请勿公开。
+
+## 单一 Skill、索引和回退
+
+安装源和标签仍按分发仓分别校验。新版 Mana 只安装 mana-orchestrate。先读 engine-list，正式版使用 5.11.1 流程，实验版使用 Experimental 功能。统一安装器默认拒绝跨渠道变更，明确切换时附加 --switch-from 和核实过的完整旧版本。已连接常驻服务时两个方向都拒绝安装，须先按原版部署说明撤销接入。旧版独立安装器不具备此保护。
+
+旧设备切到新版引擎后，在注册项目中用 Node 执行已安装的 emx/scripts/skills.mjs plan，再执行 migrate。它核对引擎登记的副本，备份原目录，迁移匹配首版摘要的旧实验入口，保留用户改动。保存返回的 backup。回切时先撤销当前服务，再在当前引擎内执行 skills.mjs restore BACKUP，最后按需执行 engine-rollback。全新设备通过引擎的 setup 流程配置宿主。
+
+从已注册项目执行 attach 会由前台尝试预热。serviceReady 表示进程可接收请求。每个项目只对报告中的 head 和 epoch 给出 indexes 与 indexReady。使用启动器的 emx-warm --wait 校验当前绑定并等待 R、纪要建议、卡片建议全部就绪。库头改变时重新执行。长时间建库时 R 会优先按显式编号和现行后继提供受预算限制的结果，W 可返回 index_building 和空建议。EMX_DIAGNOSTIC=1 能区分 model、rules-pinned、native 和 deferred。诊断只供调用进程读取，不打开实验事件收集。
 
 ## 独立切换模型
 

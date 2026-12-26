@@ -62,7 +62,7 @@ jobs:
           node scripts/helper.mjs verify ../helper > ../helper.json
           mkdir ../packages
           node scripts/pack-release.mjs --out ../packages > ../pack.json
-          node skill/mana-orchestrate-experimental/scripts/create-skill-archive.mjs --output "../packages/mana-orchestrate-experimental-$VERSION.json"
+          node skill/mana-orchestrate/scripts/create-skill-archive.mjs --output "../packages/mana-orchestrate-experimental-$VERSION.json"
           cp ../dependencies/dependency-materialization.json ../packages/
           tar -C ../dependencies -czf ../packages/dependencies.tar.gz dependency-materialization.json store
       - name: Check paired tags and bind the audited model manifest

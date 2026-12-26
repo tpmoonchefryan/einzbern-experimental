@@ -4,11 +4,11 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { CHANNEL_VERSION } from '../skill/mana-orchestrate-experimental/scripts/install.mjs'
+import { CHANNEL_VERSION } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const id = 'mana-orchestrate-experimental'
-const skill = 'skill/' + id + '/'
+const skill = 'skill/mana-orchestrate/'
 const git = (...args) => execFileSync('git', args, { cwd: root, maxBuffer: 4194304 })
 const json = data => Buffer.from(JSON.stringify(data, null, 2) + '\n')
 const prefix = '.github/engine-source.json'
@@ -39,7 +39,7 @@ function inputs() {
   assert.deepEqual(contents(join(root, skill)).sort(),
     [...output.keys()].filter(file => file.startsWith(skill)).map(file => file.slice(skill.length)).sort(),
     'refuse to archive untracked Skill files')
-  assert(text.startsWith('---\nname: ' + id + '\n') && text.includes(pkg.version))
+  assert(text.startsWith('---\nname: mana-orchestrate\n') && text.includes(pkg.version))
   assert(!text.includes('../'), 'Skill references a parent directory')
   assert(output.has(skill + 'references/install.md'))
   output.set('README.md', Buffer.from(files.get('distribution/README.md').toString().replaceAll('{{version}}', pkg.version)))

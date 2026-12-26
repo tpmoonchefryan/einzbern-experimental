@@ -125,7 +125,17 @@ async function install(version, attached = false) {
         const result = invoke('emx-status')
         if (result.version === version && result.response?.enabled && result.response.ready) {
           const dsh = configureProfiles(home, backup)
-          console.log(JSON.stringify({ ...data, dsh, service: result.response }))
+          // Only the foreground attach command can read its registered project.
+          // Launchd never walks the registry or opens the user's library by itself.
+          let warmup = { state: 'unbound' }
+          try {
+            const binding = invoke('library-resolve', '--cwd', process.cwd())
+            if (binding.via === 'project-path') {
+              const priming = invoke('emx-warm')
+              warmup = { state: priming.indexReady ? 'ready' : 'building', indexes: priming.indexes }
+            }
+          } catch { warmup = { state: 'unavailable' } }
+          console.log(JSON.stringify({ ...data, dsh, warmup, service: result.response }))
           return
         }
       } catch { /* launchd has not yet opened the socket */ }

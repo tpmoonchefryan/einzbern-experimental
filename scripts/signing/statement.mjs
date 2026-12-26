@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, constants, readFileSync, writeFileSync } from "node:fs";
 import { lock, manifest, manifestSha256 } from "../../runtime/model-state.mjs";
 import { prefix } from "../../runtime/model-files.mjs";
-import { MODEL_VERSION } from "../../skill/mana-orchestrate-experimental/scripts/install.mjs";
+import { MODEL_VERSION } from "../../skill/mana-orchestrate/scripts/install.mjs";
 import { join } from "node:path";
 
 export const names = ["einzbern-experimental", "mana-orchestrate-experimental"];

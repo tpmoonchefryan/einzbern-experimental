@@ -1,3 +1,4 @@
+import { labPath, labRoot } from './lab.mjs'
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -14,13 +15,14 @@ function same(a, b) {
 // Cover every source and its directory (including additions, removals and renames).
 // Restrict to the measured local filesystem. Watch events and wall time never
 // grant permission to reuse a projection. The device cache is not authority.
-export function inventory(root, userRoot, device) {
+export function inventory(root, userRoot, device, lab) {
   const paths = new Map()
   const visit = (path, recursive = false) => {
     if (paths.has(path)) return
     const stat = lstatSync(path, stats)
     paths.set(path, stat)
     if (!stat) return
+    if (lab) requireValue(stat.dev === lab.dev && stat.uid === BigInt(process.getuid()), 'outside_linux_lab')
     requireValue(!stat.isSymbolicLink() && (stat.isDirectory() || (stat.isFile() && stat.nlink === 1n)),
       'unsafe_source')
     if (recursive && stat.isDirectory()) {
@@ -63,12 +65,20 @@ export async function bindingFor(req, resolveCurrent) {
 export async function sourceProof(binding, device) {
   const root = binding.libraryPath
   const user = await readUserCrestPath(device)
-  requireValue(realpathSync(root) === root && process.platform === 'darwin' &&
-    statfsSync(root).type === 0x1a, 'unsupported_volume')
-  if (lstatSync(user, stats)) {
-    requireValue(realpathSync(user) === user && statfsSync(user).type === 0x1a, 'unsupported_volume')
+  let lab
+  if (process.platform === 'linux') {
+    lab = labRoot(device)
+    labPath(lab, device)
+    labPath(lab, root)
+    labPath(lab, binding.entry.projectPath)
+    if (lstatSync(user, stats)) labPath(lab, user)
+    else requireValue(user.startsWith(lab.root + '/'), 'outside_linux_lab')
+  } else {
+    requireValue(process.platform === 'darwin', 'unsupported_volume')
+    for (const path of [root, ...(lstatSync(user, stats) ? [user] : [])])
+      requireValue(realpathSync(path) === path && statfsSync(path).type === 0x1a, 'unsupported_volume')
   }
-  const proof = inventory(root, user, device)
+  const proof = inventory(root, user, device, lab)
   proof.user = user
   return proof
 }

@@ -1,5 +1,6 @@
 import { randomUUID, createHmac } from 'node:crypto'
-import { lstatSync, readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -57,7 +58,7 @@ async function send(request, timeout = 900) {
 // Only the already authorized engine process opens the current library.
 // Each invocation proves both project binding and source identity independently.
 // On a cache miss publish the validated projection once over the private pipe.
-export async function hosted(request, resolveCurrent) {
+export async function hosted(request, resolveCurrent, allowPins = false) {
   if (process.env.EINZBERN_HOME && process.env.EINZBERN_HOME !== device) throw Error('different_device')
   const { bindingFor, sourceProof, confirmScope } = await import('../engine/identity.mjs')
   const binding = await bindingFor(request, resolveCurrent)
@@ -65,26 +66,49 @@ export async function hosted(request, resolveCurrent) {
   const { cwd, workspace, ...fields } = request
   const meta = { ...fields, project: binding.entry.projectId, workspaceId: binding.libraryId, epoch: proof.key }
   if (!consent(directory)) delete meta.session
-  const timeout = request.slot === 'W' ? 60000 : 1000
+  // T starts a separate CPU worker only after opt-in. Keep the interactive
+  // recall deadline independent of the first shadow event.
+  const timeout = request.slot === 'W' ? 60000 : request.slot === 'T' ? 15000 : 1000
+  let generation
+  async function project() {
+    const { buildGeneration } = await import('../engine/generation.mjs')
+    generation ??= await buildGeneration(binding, device, new Date().toISOString(), proof)
+    await confirmScope(request, resolveCurrent, binding, proof, device)
+    return generation
+  }
   let reply
   try {
-    reply = await send(meta, timeout)
+    if (allowPins && process.env.EMX_NATIVE_RECALL === '1') throw Error('rules_selected')
+    try {
+      reply = await send(meta, timeout)
+    } catch (error) {
+      if (error.message !== 'need_projection') throw error
+      const { publication } = await import('../engine/generation.mjs')
+      reply = await send({ ...meta, projection: publication(await project()) }, Math.max(timeout, 6500))
+    }
   } catch (error) {
-    if (error.message !== 'need_projection') throw error
-    const { buildGeneration, publication } = await import('../engine/generation.mjs')
-    const generation = await buildGeneration(binding, device, new Date().toISOString(), proof)
-    await confirmScope(request, resolveCurrent, binding, proof, device)
-    reply = await send({ ...meta, projection: publication(generation) }, Math.max(timeout, 6500))
+    if (!allowPins || request.slot !== 'R' || existsSync(join(device, 'user-disabled')) ||
+        !/[A-Za-z0-9_:/-]+(?:#D\d+)?/iu.test(request.query) ||
+        ['snapshot_changed', 'targeted_review', 'inactive', 'unregistered_project'].includes(error.message)) throw error
+    const { pinnedResponse } = await import('../policies/availability.mjs')
+    const response = pinnedResponse(await project(), request)
+    if (!response) throw error
+    reply = { epoch: proof.key, response, diagnostic: { route: 'rules-pinned', slot: 'R',
+      head: response.headEventHash, reason: safeReason(error), count: response.context.length } }
   }
   if (reply.epoch !== proof.key) throw Error('snapshot_changed')
   await confirmScope(request, resolveCurrent, binding, proof, device)
   return reply
 }
 
+function safeReason(error) {
+  const text = error.code ?? error.message
+  return /^[A-Za-z_]{1,64}$/u.test(text) ? text : 'service_unavailable'
+}
+
 export async function attempt(request, resolveCurrent) {
-  if (process.env.EMX_NATIVE_RECALL === '1') return
   try {
-    const answer = await hosted({ ...request, slot: 'R' }, resolveCurrent)
+    const answer = await hosted({ ...request, slot: 'R' }, resolveCurrent, true)
     const r = answer.response
     if (r.schemaVersion !== 'tcrn.recall-candidates.v1' || !r.headEventHash ||
         r.governanceReview?.targetProjectId !== request.project ||
@@ -93,7 +117,7 @@ export async function attempt(request, resolveCurrent) {
     if (process.env.EMX_DIAGNOSTIC === '1') process.stderr.write(JSON.stringify(answer.diagnostic) + '\n')
     return r
   } catch (error) {
-    if (process.env.EMX_DIAGNOSTIC === '1') process.stderr.write(JSON.stringify({ native: true, reason: error.message }) + '\n')
+    if (process.env.EMX_DIAGNOSTIC === '1') process.stderr.write(JSON.stringify({ route: 'native', slot: 'R', native: true, reason: safeReason(error) }) + '\n')
   }
 }
 
@@ -118,6 +142,19 @@ export async function manual(args) {
     return { enabled, resident: live?.response?.telemetry ?? null, default: false }
   }
   const options = { cwd: process.cwd(), host: 'cli' }
+  if (args[0] === 'emx-warm' && (args.length === 1 || args.length === 2 && args[1] === '--wait')) {
+    const begin = Date.now()
+    let result = await hosted({ ...options, slot: 'warm', start: true })
+    const epoch = result.epoch
+    while (args[1] === '--wait' && !result.response.indexReady) {
+      if (Object.values(result.response.indexes).includes('failed')) throw Error('index_failed')
+      if (Date.now() - begin > 3600000) throw Error('index_deadline')
+      await delay(1500)
+      result = await hosted({ ...options, slot: 'warm', start: false })
+      if (result.epoch !== epoch) throw Error('snapshot_changed')
+    }
+    return { ...result.response, elapsedMs: Date.now() - begin }
+  }
   if (args[0] === 'emx-advise' && args.length === 2 && ['minutes', 'card'].includes(args[1])) {
     const result = await hosted({ ...options, slot: 'W', kind: args[1], query: readFileSync(0, 'utf8').trim() })
     if (!consent(directory) && process.env.EMX_DIAGNOSTIC !== '1') return { response: result.response }
@@ -128,5 +165,5 @@ export async function manual(args) {
     const { session, event_features } = JSON.parse(readFileSync(0, 'utf8'))
     return hosted({ ...options, slot: 'T', session, event_features })
   }
-  throw Error('usage: emx-status | emx-telemetry status|on|off | emx-advise minutes|card | emx-event')
+  throw Error('usage: emx-status | emx-warm [--wait] | emx-telemetry status|on|off | emx-advise minutes|card | emx-event')
 }

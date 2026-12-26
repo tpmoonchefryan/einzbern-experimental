@@ -11,7 +11,7 @@ import { download, installModels } from '../runtime/install-models.mjs'
 import { header, pad, files, extract, validate, verifyTree } from '../runtime/model-files.mjs'
 import { lock, manifestSha256, modelState, indexRevision } from '../runtime/model-state.mjs'
 import { modelInputs, modelDigests, modelAssets, releaseAssets, subjectNames } from '../scripts/signing/statement.mjs'
-import { CHANNEL_VERSION, parseArguments, verifyOfficial } from '../skill/mana-orchestrate-experimental/scripts/install.mjs'
+import { CHANNEL_VERSION, parseArguments, verifyOfficial } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 function temp(t) {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'emx-model-'))
@@ -47,7 +47,8 @@ test('the signed manifest binds one model digest, license and card to engine rel
   assert.equal(s.modelSha256, lock.sha256)
   assert.equal(subjectNames(CHANNEL_VERSION).length, 8)
   const [engine, skill] = releaseAssets(s, 'checksum', 'receipt')
-  assert.equal(engine[lock.file], lock.sha256)
+  assert(!Object.hasOwn(engine, lock.file))
+  assert.equal(modelAssets({ ...s, version: lock.release })[lock.file], lock.sha256)
   assert(!Object.hasOwn(skill, lock.file))
   assert(!Object.hasOwn(modelAssets({ ...s, version: 'next' }), lock.file))
   assert.throws(() => modelAssets({ ...s, modelSha256: '0'.repeat(64) }))

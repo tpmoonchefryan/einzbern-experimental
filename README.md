@@ -4,19 +4,19 @@
 
 Einzbern 的实验渠道。保留现有记忆库、治理和写入规则，测试本地模型召回、写前建议与常驻记忆服务。成熟能力可合并回[正式版](https://github.com/tpmoonchefryan/einzbern)。
 
-**[6.0.0-experimental.1 公开预发行](https://github.com/tpmoonchefryan/einzbern-experimental/releases/tag/v6.0.0-experimental.1)** 面向希望测试下一代 E+M 的用户。现有 Ether 数据格式保持兼容，安装前请确认备份与回切方案。日常稳定使用可继续选择[正式版](https://github.com/tpmoonchefryan/einzbern)。
+**6.0.0-experimental.2 是待长测的候选版。** 已公开的版本见 [GitHub Releases](https://github.com/tpmoonchefryan/einzbern-experimental/releases)。候选包须使用独立核实的摘要离线安装，正式下载以签名发行记录为准。
 
 [安装配套 Skill](https://github.com/tpmoonchefryan/mana-orchestrate-experimental) · [常驻服务与回切](docs/resident.md) · [隐私开关](docs/guard-privacy.md) · [双仓发行检查](docs/release.md) · [Apache-2.0](LICENSE)
 
 ## 快速开始
 
-只体验 Skill 时，在目标项目运行以下命令。它关闭第三方安装器的分发统计，安装后可以先请助手核查版本和安装计划。
+两个渠道共用一个 mana-orchestrate 入口，日常调用由 engine-list 的 current.version 决定。已有引擎管理的 Skill 时，请先按[迁移和回切说明](docs/resident.md)处理。首次安装且已确认分发提交后运行以下命令。它关闭第三方安装器的分发统计，安装后可以先请助手核查版本和安装计划。
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills add tpmoonchefryan/mana-orchestrate-experimental
 ```
 
-从配套 Skill 目录运行 `node scripts/install.mjs --version 6.0.0-experimental.1` 会自动校验和安装模型。模型包 1.0.0 下载约 371 MiB，解压约 814 MiB。uv 准备 Python 3.11 与锁定的 CPU 依赖。只用规则可加 `--no-models`。安装 Skill 本身不触发下载或修改宿主。模型运行不需要教师模型或 GPU。
+匹配版本已签名发布后，从配套 Skill 目录运行 `node scripts/install.mjs --version 6.0.0-experimental.2` 会自动校验和安装模型。模型包 1.0.0 下载约 371 MiB，解压约 814 MiB。uv 准备 Python 3.11 与锁定的 CPU 依赖。只用规则可加 `--no-models`。安装 Skill 本身不触发下载或修改宿主。模型运行不需要教师模型或 GPU。
 
 [模型卡](distribution/models/MODEL-CARD.md) · [模型许可及上游署名](distribution/models/MODEL-LICENSES.txt) · [模型清单](runtime/models.json) · [审查与打包](docs/models.md)
 
@@ -28,7 +28,7 @@ npm test
 ./emx demo
 ```
 
-**English** · This is the experimental channel for Einzbern, paired with the generated Mana Orchestrate Experimental Skill. Source builds support rule-based replay. Resident inference needs a separate model bundle. Experimental telemetry is off by default. See the [Skill installation guide](https://github.com/tpmoonchefryan/mana-orchestrate-experimental/blob/main/skill/mana-orchestrate-experimental/references/install.md) before changing an active device.
+**English** · This is the experimental channel for Einzbern, paired with the unified Mana Orchestrate Skill. Source builds support rule-based replay. Resident inference needs a separate model bundle. Experimental telemetry is off by default. See the [Skill installation guide](https://github.com/tpmoonchefryan/mana-orchestrate-experimental/blob/main/skill/mana-orchestrate/references/experimental-install.md) before changing an active device.
 
 ## 埋点默认关闭
 

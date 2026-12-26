@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempDisposableSync, lstatSync } from 'node:fs'
+import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempDisposableSync, lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { gunzipSync } from 'node:zlib'
 import { dirname, join, resolve } from 'node:path'
@@ -90,9 +90,11 @@ for (const item of [core, '.baselines/einzbern/scripts/policy/knowledge-provenan
       throw Error('unexpected baseline build content')
     } })
 }
+// Only the verified upstream Skill inside the new, private staging tree.
+rmSync(join(dest, 'skill/mana-orchestrate'), { recursive: true })
 const shipped = execFileSync('git', ['ls-files', '-z', '--', 'engine', 'hosts', 'runtime', 'traces',
   'training', 'policies', 'emx', 'package.json', 'skill', 'scripts/service.mjs', 'scripts/dsh.mjs',
-  'scripts/models.mjs', 'scripts/snapshot.mjs', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.txt',
+  'scripts/models.mjs', 'scripts/snapshot.mjs', 'scripts/skills.mjs', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.txt',
   'README.md', 'CHANGELOG.md', 'docs', 'distribution/models', 'upstream.json', 'examples/recall.ndjson'],
 { cwd: base, encoding: 'utf8' }).split('\0').filter(Boolean)
 for (const item of shipped) {
@@ -102,8 +104,8 @@ for (const item of shipped) {
   mkdirSync(dirname(to), { recursive: true })
   cpSync(from, to, { errorOnExist: true, force: false })
 }
-// Keep the upstream license, notices and ABI-required skill in the base tree.
-writeFileSync(join(dest, 'README.md'), '# Einzbern Experimental\n\nSee [the channel guide](emx/README.md) and [the Experimental Skill](skill/mana-orchestrate-experimental/SKILL.md).\n')
+// Retain the upstream notices and canonical ABI path, with one Skill for both channels.
+writeFileSync(join(dest, 'README.md'), '# Einzbern Experimental\n\nSee [the channel guide](emx/README.md) and [Mana Orchestrate](skill/mana-orchestrate/SKILL.md).\n')
 cpSync(join(base, 'CHANGELOG.md'), join(dest, 'CHANGELOG.md'))
 cpSync(join(base, 'NOTICE'), join(dest, 'NOTICE'))
 // Public archives are platform-neutral. Local Darwin stages may add libm.
@@ -171,7 +173,7 @@ for (const [name, pin] of Object.entries(pins)) {
         io.write(JSON.stringify(await observeCodex(process.cwd())) + '\\n')
         return
     }
-    if (['emx-status', 'emx-advise', 'emx-event', 'emx-telemetry'].includes(arguments_[0])) {
+    if (['emx-status', 'emx-warm', 'emx-advise', 'emx-event', 'emx-telemetry'].includes(arguments_[0])) {
         const { manual } = await import('../emx/hosts/bridge.mjs')
         io.write(JSON.stringify(await manual(arguments_)) + '\\n')
         return

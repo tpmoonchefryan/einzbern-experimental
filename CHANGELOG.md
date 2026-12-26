@@ -1,5 +1,11 @@
 # Einzbern Experimental
 
+## 6.0.0-experimental.2 (candidate)
+
+- Use one mana-orchestrate Skill. Pin each channel's verifier and require the current version when switching. Add reversible migration for managed copies.
+- Prime the registered project on attach. Report R, minutes and card index states separately. Preserve explicit IDs and decision successors when resident inference is unavailable.
+- Enable disposable Linux labs with local volume and identity checks. Include route diagnostics, synthetic integration tests and paired outcome accounting. Reuse the signed model 1.0.0 digest from the first prerelease.
+
 ## 6.0.0-experimental.1
 
 First public prerelease of the 6.0 series, paired with Mana Orchestrate Experimental 6.0.0-experimental.1.

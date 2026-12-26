@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { readUstar, writeUstar } from '../.baselines/einzbern/scripts/lib/tar.mjs'
-import { CHANNEL_VERSION } from '../skill/mana-orchestrate-experimental/scripts/install.mjs'
+import { CHANNEL_VERSION } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const { version, name, engines } = JSON.parse(readFileSync(join(root, 'package.json')))

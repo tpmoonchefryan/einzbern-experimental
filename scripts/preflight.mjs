@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { pair } from './helper.mjs'
 import { pack } from './pack-release.mjs'
 import { archiveNames, modelInputs, modelDigests } from './signing/statement.mjs'
-import { CHANNEL_VERSION as version, verifyOfficial } from '../skill/mana-orchestrate-experimental/scripts/install.mjs'
+import { CHANNEL_VERSION as version, verifyOfficial } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 process.umask(0o077)
 const root = resolve(import.meta.dirname, '..')
@@ -19,16 +19,18 @@ const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex
 const node = (args, options = {}) => execFileSync(process.execPath, args,
   { cwd: root, encoding: 'utf8', timeout: 180000, maxBuffer: 4194304, ...options })
 const [engine, archive] = archiveNames(version)
-const source = 'skill/mana-orchestrate-experimental'
+const source = 'skill/mana-orchestrate'
 const stage = mkdtempDisposableSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'emx-verify-'))
 const work = stage.path
 const arg = process.argv.slice(2)
 assert(!arg.length || (arg.length === 2 && arg[0] === '--out'), 'usage: preflight.mjs [--out DIR]')
 const out = arg.length ? resolve(arg[1]) : join(work, 'packages')
-const home = join(work, 'home')
+const isolated = process.platform === 'linux' ? mkdtempDisposableSync('/tmp/emx-lab-') : null
+const home = isolated?.path ?? join(work, 'home')
 const device = join(home, '.einzbern')
 const env = { HOME: home, EINZBERN_HOME: device, PATH: process.env.PATH, TMPDIR: work }
 const fullModels = process.env.EMX_PREFLIGHT_MODELS && resolve(process.env.EMX_PREFLIGHT_MODELS)
+if (isolated) env.EMX_LAB_HOME = home
 if (fullModels) {
   env.UV_CACHE_DIR = execFileSync('uv', ['cache', 'dir'], { encoding: 'utf8' }).trim()
   env.UV_PYTHON_INSTALL_DIR = execFileSync('uv', ['python', 'dir'], { encoding: 'utf8' }).trim()
@@ -70,8 +72,8 @@ try {
   assert.throws(() => verifyOfficial(Buffer.from('{}'), 'engine', packInfo.sha256, version))
   const community = join(work, 'experimental.community.tar.gz')
   copyFileSync(join(out, engine), community)
-  mkdirSync(home)
-  denied(['--version', '5.11.1'], 'INSTALL_VERSION_MISMATCH')
+  if (!isolated) mkdirSync(home)
+  denied(['--version', '6.0.0-experimental.999'], 'INSTALL_VERSION_MISMATCH')
   denied(['--archive', community], 'INSTALL_SHA256_MISSING')
   denied(['--archive', community, '--sha256', '0'.repeat(64)], 'INSTALL_ARCHIVE_DIGEST_MISMATCH')
   denied(['--archive', join(out, engine)], 'OFFICIAL_SIGNATURE_INVALID')
@@ -140,6 +142,7 @@ try {
   }
   writeFileSync(join(serviceDir, 'active.json'), '{}', { flag: 'wx' })
   denied(local, 'EXPERIMENTAL_SERVICE_ACTIVE')
+  denied(['--version','5.11.1','--switch-from',version], 'EXPERIMENTAL_SERVICE_ACTIVE')
   assert.equal(run([cli, 'engine-list']).current.version, version)
   renameSync(join(serviceDir, 'active.json'), join(work, 'service-marker'))
   // Install the pinned, freshly built base on the disposable device. Then
@@ -147,8 +150,12 @@ try {
   const upstream = JSON.parse(node(['.baselines/einzbern/scripts/pack-release.mjs', '--out', join(work, 'stable')]))
   const prior = join(work, 'pinned.community.tar.gz')
   copyFileSync(upstream.archive, prior)
-  const original = join(root, '.baselines/mana-orchestrate/skill/mana-orchestrate/scripts/install.mjs')
-  assert.equal(run([original, '--archive', prior, '--sha256', upstream.sha256]).version, '5.11.1')
+  const stable = ['--version', '5.11.1', '--archive', prior, '--sha256', upstream.sha256]
+  denied(stable, 'INSTALL_CHANNEL_CHANGE_REQUIRED')
+  denied([...stable, '--switch-from', '0.0.0'], 'INSTALL_CURRENT_CHANGED')
+  assert.equal(run([installer, ...stable, '--switch-from', version]).current.version, '5.11.1')
+  denied(local, 'INSTALL_CHANNEL_CHANGE_REQUIRED')
+  local.push('--switch-from', '5.11.1')
   checkInstall('cache')
   assert.equal(run([cli, 'engine-list']).current.previous, '5.11.1')
   run([cli, 'engine-rollback', '--at', new Date().toISOString()])
@@ -160,5 +167,6 @@ try {
   writeFileSync(join(out, 'preflight.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' })
   console.log(JSON.stringify(receipt))
 } finally {
+  isolated?.remove()
   stage.remove()
 }

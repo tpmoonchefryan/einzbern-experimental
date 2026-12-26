@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { requiresOfficialSignature, verifyImmutableRelease, verifyOfficial } from "../../skill/mana-orchestrate-experimental/scripts/install.mjs";
+import { requiresOfficialSignature, verifyImmutableRelease, verifyOfficial } from "../../skill/mana-orchestrate/scripts/install.mjs";
 import { modelDigests, modelInputs, archiveNames, assemble, checkApproval, checkAssets, checkTag, digest, names, owner, releaseAssets, releaseProofPath, subjectNames } from "./statement.mjs";
 
 const [mode, directory, proof] = process.argv.slice(2);

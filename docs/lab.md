@@ -1,0 +1,35 @@
+# Linux 隔离可靠性验证
+
+本地开发包只用于已核对来源的测试。原始数据、设备状态、登录凭据和日用项目不能进入测试目录。Linux 只开放显式选择的临时评估设备。macOS 登录服务和 Codex 桌面守卫须另行验收。
+
+## 单次自检
+
+使用 Node 24.16.0、uv、Python 3.11。离线安装需要先按包内 emx/runtime/requirements.lock 的完整哈希列表为当前平台准备 uv 缓存。引擎候选包和 1.0.0 模型包的摘要从可信交接单独取得。用下列命令在交接目录运行。
+
+```sh
+node eval/lab-smoke.mjs "$CANDIDATE" "$SHA256" "$MODELS"
+```
+
+自检私建并清除临时 HOME，使用真实安装器、引擎写入、四路并发、两次决定替代、当前后继引用、R/W 模型、T 隔离影子事件、离线确定性回退和默认隐私检查。运行过程中无需模型 API。此命令只做通路自检，不能代替 24 小时负载。
+
+## 长测设备
+
+每个需要独立历史的试验臂在本地磁盘创建全新的 /tmp/emx-lab-XXXXXX，权限 0700。在子进程环境中将 HOME 和 EMX_LAB_HOME 绑定到同一绝对路径，EINZBERN_HOME 指向其 .einzbern。项目、设备、用户库和测试 Ether 都须位于该私有目录。拒绝其他主目录、符号链接、挂载的 Drive 或网络卷。只用引擎命令创建和修改测试数据。通过受控输入重建测试世界，不复制控制树。
+
+- A 无 E+M。B 用统一安装器的 --version 5.11.1 指定正式协议。C 装候选包并指定 --no-models，不启动服务，设置 EMX_NATIVE_RECALL=1。D 安装候选包和已核验模型，启动当前版本 emx/hosts/memory.mjs。四臂绝不能共用可写目录。可在同一臂内设多个项目共享测试库。
+- 服务只接收本机私有 socket 的请求。在已注册项目目录运行设备启动器的 emx-warm --wait，核对头部、三个索引和 R/W 实测。进程 serviceReady 不代表项目就绪。首次冷启动故障测试单独计入，不预先暖机。
+- C/D 通过 EMX_DIAGNOSTIC=1 读取每次受支持召回的 stderr JSON。实际走模型时 route=model 并含模型身份、trace 和头部。rules-pinned 指显式编号与后继保护，native 指转入原引擎，须核对最终引擎输出。W 的诊断在响应中，deferred 不能计为成功。T 只在隔离合成设备单独开启，核实静默、无回退和记录后立即关闭。默认不采集事件。
+- 运行器须为每次请求分配唯一 ID，在调用前记录尝试，失败、超时、无诊断均保留。绑定任务、模板、种子、模型修订、提示预算、宿主、试验臂和独立判定结果。不要用模型自己判定测试是否通过。模拟回执只属于实验，不能写入日用引擎。
+- 日志在隔离目录内维护，持久化汇总、输入种子和最小复现。中断后保留中断前的连续时长。不要将分段相加标记为连续运行。
+
+## 配对结果检查
+
+`node eval/trial.mjs < trial.jsonl` 读取外部控制器生成的精简事件，每行一个 JSON 对象。该检查器不接触库，不改变用户埋点。完整原始测试证据由控制器在隔离区留存，按摘要复核。下列字段均必填。
+
+| type | 其他字段 |
+| --- | --- |
+| plan | case 为全局唯一非负整数，fixture 是规范化场景的 SHA-256，seed 是配对种子。四臂在启动前共同登记一次 |
+| request | case、arm、slot、route、trace、head、ms。trace 用全局唯一请求标识的 SHA-256，head 为该次权威库头摘要。B 标记 baseline，C 标记 native 或 rules-pinned，D 在此基础上允许 model、deferred、shadow |
+| end | case、arm、passed、rework、tokens、violations、evidence。passed 为独立断言布尔值，rework 和 tokens 为非负整数，evidence 为证据包 SHA-256。每臂一次 |
+
+violations 是数组，可填 unauthorized、scope、guard、lost、obsolete、missingSuccessor、restore、optOut。丢失结果留在分母内。每个标准配对场景必须含一次可测的召回。B/C 无请求或 D 未命中 R 模型时不能计为有效通过。纯断电、全程禁模型等专项故障试验应单独汇总。缺证或存在违规时返回码 2，输入格式错误时非零退出。完整性与零违规仅是必要条件，转正仍须检查通过率、差异及置信区间、故障证据和平台专项结果。

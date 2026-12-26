@@ -5,6 +5,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { prepare } from '../engine/generation.mjs'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
+import { labPath, labRoot } from '../engine/lab.mjs'
+import { createIndex } from '../policies/availability.mjs'
 import { decide } from '../policies/resident.mjs'
 import { replay } from '../policies/replay.mjs'
 import { trigger } from './protocol.mjs'
@@ -17,12 +19,18 @@ import { manual, directory, version, socketPath } from './bridge.mjs'
 
 process.umask(0o077)
 const home = process.env.EINZBERN_HOME || join(homedir(), '.einzbern')
+if (process.platform === 'linux') {
+  const lab = labRoot(home)
+  labPath(lab, home)
+  labPath(lab, directory)
+}
 const released = installedModels(home)
 if (!released) throw new ReplayError('verified_model_required')
 const createModel = () => new Resident(released.run, { python: released.python,
-  selected: released.selected, cache: join(directory, 'index.sqlite'), timeoutMs: 600000 })
+  selected: released.selected, cache: join(directory, 'index.sqlite'), timeoutMs: 1800000 })
 const reader = createModel()
 let writer
+let writing = 0
 let release
 const projects = new Map()
 const secret = randomBytes(32)
@@ -77,9 +85,25 @@ function lookup(req, key) {
   const expires = data.expires ?? Infinity
   const gen = prepare(data, () => projects.get(key)?.epoch === epoch && Date.now() <= expires)
   if (projects.size >= 12 && !projects.has(key)) projects.delete(projects.keys().next().value)
+  gen.index = createIndex(gen, (slot, pool, id) => {
+    const prime = runtime => runtime.projected(slot, key, pool, 'warm', new Date().toISOString(), id)
+    return slot === 'R' ? prime(reader) : withWriter(prime)
+  })
   projects.set(key, gen)
   if (telemetry) telemetry.stats.rebuilds++
   return gen
+}
+
+async function withWriter(fn) {
+  clearTimeout(release)
+  writing++
+  try {
+    writer ??= createModel()
+    return await fn(writer)
+  } finally {
+    writing--
+    if (!writing) releaseWriter()
+  }
 }
 
 function releaseWriter() {
@@ -97,12 +121,13 @@ async function handle(req) {
   const current = recorder()
   if (req.slot === 'status') return { response: {
     enabled: enabled(), pid: process.pid, uptime: Math.round(process.uptime()), telemetry: Boolean(current),
-    ready, modelVersion: released.selected.version, writer: Boolean(writer),
+    ready, serviceReady: ready, modelVersion: released.selected.version, writer: Boolean(writer),
     ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
-      head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid() })),
+      head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid(),
+      indexes: g.index.state(), indexReady: g.valid() && Object.values(g.index.state()).every(s => s === 'ready') })),
   } }
-  requireValue(enabled() && ['R', 'W', 'T'].includes(req.slot), 'inactive')
+  requireValue(enabled() && ['R', 'W', 'T', 'warm'].includes(req.slot), 'inactive')
   const key = await resolveScope(req)
   if (req.slot === 'T') {
     const silent = { epoch: req.epoch, response: { action: 'silent', recorded: false } }
@@ -124,6 +149,16 @@ async function handle(req) {
       turn: req.event_features.turn_idx })
     return { epoch: req.epoch, response: { action: 'silent', trace_id: req.id, fallback: output.trace.fallback } }
   }
+  if (req.slot === 'warm') {
+    requireValue(req.host === 'cli', 'invalid_request')
+    const gen = lookup(req, key)
+    if (req.start) {
+      for (const kind of ['R', 'minutes', 'card']) gen.index.start(kind).catch(failure)
+    }
+    const indexes = gen.index.state()
+    return { epoch: gen.epoch, response: { version: gen.header.version, head: gen.header.headEventHash,
+      indexes, indexReady: Object.values(indexes).every(state => state === 'ready') } }
+  }
   requireValue(typeof req.query === 'string' &&
     req.query.trim() && !req.query.includes('\0') && req.query.isWellFormed() &&
     typeof req.host === 'string' && ['codex', 'antigravity', 'claude-code', 'kiro', 'devin',
@@ -136,19 +171,21 @@ async function handle(req) {
   // Hooks cannot deliver an explicit cross-project review. Keep that on the
   // original path and preserve the full CLI evidence on supported requests.
   if (req.host !== 'cli') requireValue(!gen.header.governanceReview.references.length, 'targeted_review')
-  if (req.slot === 'W') {
-    clearTimeout(release)
-    writer ??= createModel()
+  if (req.slot === 'W') requireValue(['minutes','card'].includes(req.kind), 'invalid_write_kind')
+  const kind = req.slot === 'R' ? 'R' : req.kind
+  const primed = await gen.index.wait(kind, req.slot === 'R' ? 500 : 3000)
+  requireValue(gen.valid() && enabled(), 'snapshot_changed')
+  if (!primed && req.slot === 'W') {
+    return { epoch: gen.epoch, response: { suggestions: [], fallback: 'index_building',
+      headEventHash: gen.header.headEventHash, governanceReview: gen.header.governanceReview },
+      diagnostic: { route: 'deferred', slot: 'W', reason: 'index_building' } }
   }
-  let output
-  try {
-    output = await decide(gen, req.slot === 'R' ? reader : writer, { ...req, at, limit }, start)
-    requireValue(enabled(), 'inactive')
-  } finally {
-    if (req.slot === 'W') releaseWriter()
-  }
+  requireValue(primed, 'index_building')
+  const predict = runtime => decide(gen, runtime, { ...req, at, limit }, start)
+  const output = await (req.slot === 'R' ? predict(reader) : withWriter(predict))
+  requireValue(enabled() && gen.valid(), 'snapshot_changed')
   const trace = output.trace
-  const diagnostic = { trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
+  const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
     inference_ms: trace.model.elapsed_ms, count: trace.model.indexed, model: trace.model.bundle_id }
   return { epoch: req.epoch, response: output.response, diagnostic, sent(bytes) {
     if (!current || current !== recorder()) return

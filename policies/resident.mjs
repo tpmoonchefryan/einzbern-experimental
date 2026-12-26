@@ -4,7 +4,7 @@ import { requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
 
 const advicePools = new WeakMap()
-function forAdvice(generation, kind) {
+export function forAdvice(generation, kind) {
   requireValue(kind === 'minutes' || kind === 'card', 'invalid_write_kind')
   if (!advicePools.has(generation)) advicePools.set(generation, new Map())
   const pools = advicePools.get(generation)
