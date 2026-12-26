@@ -138,6 +138,7 @@ async function requestOnce(request, resolveCurrent, allowPins, control, retain =
     if (retain && request.slot === 'warm' && projectionSource === 'engine' && record?.save(generation, since))
       projectionSource = 'engine_saved'
     if (!generation.valid()) throw Error('snapshot_changed')
+    control?.projection?.(projectionSource)
     return generation
   }
   async function build() {

@@ -102,12 +102,42 @@ def arrays(path):
         return dict(data)
 
 
+def failure_code(exc):
+    """Do not disclose SQLite messages, source paths or any model input."""
+    if isinstance(exc, ValueError) and str(exc) == "damaged_vector":
+        return "index_corrupt"
+    if isinstance(exc, sqlite3.Error):
+        primary = getattr(exc, "sqlite_errorcode", 0) & 255
+        if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return "index_busy"
+        if primary in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return "index_corrupt"
+        return "index_storage"
+    return "worker_failure"
+
+
 class DocumentIndex:
     """Exact dense retrieval over the current request only. Cached rows never grant visibility."""
 
     def __init__(self, path):
-        self.db = sqlite3.connect(path, timeout=1)
-        self.db.execute("CREATE TABLE IF NOT EXISTS embeddings (id TEXT PRIMARY KEY, vector BLOB, digest BLOB)")
+        self.path = path
+        self._db = None
+
+    @property
+    def db(self):
+        # Open inside the request error boundary. A lock during startup must
+        # not kill a worker or turn into an unclassified transport failure.
+        if self._db is None:
+            db = sqlite3.connect(self.path, timeout=2.5)
+            try:
+                # The three independent workers must not race to switch
+                # journal modes on a new file. Respect the existing mode.
+                db.execute("CREATE TABLE IF NOT EXISTS embeddings (id TEXT PRIMARY KEY, vector BLOB, digest BLOB)")
+            except Exception:
+                db.close()
+                raise
+            self._db = db
+        return self._db
 
     def matrix(self, model, candidates, scope):
         # No text, paths or bare user IDs in SQLite. Revision + content invalidate independently.
@@ -123,9 +153,13 @@ class DocumentIndex:
                 missing.append(i)
                 continue
             data, digest = row
-            if len(data) != 1536 or hashlib.sha256(key.encode() + data).digest() != digest:
-                self.db.execute("DELETE FROM embeddings WHERE id=?", (key,))
-                self.db.commit()
+            if (not isinstance(data, bytes) or len(data) != 1536 or
+                    hashlib.sha256(key.encode() + data).digest() != digest or
+                    not np.isfinite(np.frombuffer(data, dtype="<f4")).all()):
+                # Do not delete another worker's replacement of this row.
+                with self.db:
+                    self.db.execute("DELETE FROM embeddings WHERE id=? AND vector IS ? AND digest IS ?",
+                                    (key, data, digest))
                 raise ValueError("damaged_vector")
             result[i] = np.frombuffer(data, dtype="<f4")
         # Group similar lengths to avoid padding the entire library to its longest clauses.
@@ -135,14 +169,16 @@ class DocumentIndex:
             batch = missing[start:start + 24]
             encoded = cpu.encode_onnx(session(model.document), model.tokenizer,
                                       [texts[i] for i in batch], min(model.length, 320))
-            if not np.isfinite(encoded).all():
+            if encoded.shape != (len(batch), 384) or not np.isfinite(encoded).all():
                 raise ValueError("invalid_embedding")
+            # Keep inference and hashing outside the single SQLite writer.
+            values = []
+            for i, vector in zip(batch, encoded, strict=True):
+                result[i] = vector
+                data = vector.astype("<f4").tobytes()
+                values.append((keys[i], data, hashlib.sha256(keys[i].encode() + data).digest()))
             with self.db:
-                for i, vector in zip(batch, encoded, strict=True):
-                    result[i] = vector
-                    data = vector.astype("<f4").tobytes()
-                    digest = hashlib.sha256(keys[i].encode() + data).digest()
-                    self.db.execute("INSERT OR REPLACE INTO embeddings VALUES (?,?,?)", (keys[i], data, digest))
+                self.db.executemany("INSERT OR IGNORE INTO embeddings VALUES (?,?,?)", values)
         return result, len(missing)
 
 
@@ -360,5 +396,5 @@ if __name__ == "__main__":
             response = respond(message, cache)
             print(json.dumps({"id": request_id, "result": response}, allow_nan=False), flush=True)
         except Exception as exc:
-            code = "index_corrupt" if str(exc) == "damaged_vector" else "worker_failure"
+            code = failure_code(exc)
             print(json.dumps({"id": request_id, "error": code}), flush=True)

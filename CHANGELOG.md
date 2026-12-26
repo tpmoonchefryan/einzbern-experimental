@@ -5,6 +5,7 @@
 - Bind the offline replay candidate and the unified installer to the development version. Keep the X3 evidence pins and runtime model set unchanged.
 - Share a connected W builder through cold starts and recheck every source byte before reusing an encrypted projection from an explicit full warm on local APFS.
 - Check bilingual work and decision matches against their shared subject. Recheck single-topic queries only with agreement on the original ranked record or verified pair.
+- Bound SQLite contention on local vector indexes, report separate index failures and re-prime idle workers on a full warm. No automatic retry for corrupt cache rows.
 
 ## 6.0.0-experimental.4 (development)
 

@@ -114,7 +114,8 @@ async function handle(req, socket) {
     ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
       head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid(),
-      indexes: g.index.state(), indexReady: g.valid() && Object.values(g.index.state()).every(s => s === 'ready') })),
+      indexes: g.index.state(), indexErrors: g.index.failures(),
+      indexReady: g.valid() && Object.values(g.index.state()).every(s => s === 'ready') })),
   } }
   requireValue(enabled() && ['R', 'W', 'T', 'warm'].includes(req.slot), 'inactive')
   const key = await resolveScope(req)
@@ -161,7 +162,7 @@ async function handle(req, socket) {
     }
     const indexes = gen.index.state()
     return { epoch: gen.epoch, response: { version: gen.header.version, head: gen.header.headEventHash,
-      indexes, indexReady: Object.values(indexes).every(state => state === 'ready') } }
+      indexes, indexErrors: gen.index.failures(), indexReady: Object.values(indexes).every(state => state === 'ready') } }
   }
   requireValue(typeof req.query === 'string' &&
     req.query.trim() && !req.query.includes('\0') && req.query.isWellFormed() &&

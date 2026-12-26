@@ -2,8 +2,10 @@
 import { randomInt } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const transient = new Set(['snapshot_changed', 'index_building', 'service_closed', 'EPIPE', 'ECONNRESET'])
-const reasons = new Set([...transient, 'inactive', 'scope_mismatch', 'unsafe_source', 'unsupported_volume',
+const transient = new Set(['snapshot_changed', 'index_building', 'index_busy', 'service_closed', 'EPIPE', 'ECONNRESET'])
+const indexFailures = new Set(['index_busy', 'index_storage', 'index_corrupt', 'worker_failure', 'runtime_io_error',
+  'runtime_unavailable', 'inference_timeout', 'snapshot_changed'])
+const reasons = new Set([...transient, ...indexFailures, 'inactive', 'scope_mismatch', 'unsafe_source', 'unsupported_volume',
   'different_device', 'private_socket_required', 'invalid_request', 'invalid_projection', 'targeted_review',
   'unregistered_project', 'service_deadline', 'service_unavailable', 'rules_selected', 'response_too_large',
   'wrong_reply', 'invalid_advice', 'invalid_recall', 'invalid_warm', 'index_failed', 'index_deadline',
@@ -43,7 +45,8 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
     if (scope.some((v, i) => v !== original[i])) throw Error('scope_mismatch')
   }
   // Only fixed stage names and elapsed durations can reach a diagnostic.
-  const timings = slot === 'W' && process.env.EMX_DIAGNOSTIC === '1' ? {} : null
+  const projections = process.env.EMX_DIAGNOSTIC === '1' ? [] : null
+  const timings = slot === 'W' && projections ? {} : null
   let prior = started
   const mark = value => {
     if (timings) {
@@ -56,6 +59,7 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
   const stats = () => {
     mark(stage)
     return { attempts, retries, retryDetails, stage, elapsedMs: Math.max(0, Math.round(now() - started)),
+      ...(projections?.length ? { projections } : {}),
       ...(timings && { timings: Object.fromEntries(Object.entries(timings).map(([k, ms]) => [k, Math.round(ms * 100) / 100])) }) }
   }
   try {
@@ -74,6 +78,10 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
       let reason
       try {
         const reply = await run({ remaining, mark, retryable,
+          projection(source) {
+            if (projections && ['verified_restart', 'engine', 'engine_saved'].includes(source))
+              projections.push({ attempt: attempts, source })
+          },
           checkScope(binding, proof) {
             checkScope(binding, proof)
             checked = true
@@ -121,8 +129,18 @@ export function warmIndex(request, wait, options = {}) {
       epoch ??= result.epoch
       head ??= r.head
       if (epoch !== result.epoch || head !== r.head) throw Error('snapshot_changed')
-      const states = ['R', 'minutes', 'card'].map(key => r.indexes[key])
-      if (states.includes('failed')) throw Error('index_failed')
+      const keys = ['R', 'minutes', 'card']
+      const states = keys.map(key => r.indexes[key])
+      if (states.includes('failed')) {
+        const failures = keys.filter(key => r.indexes[key] === 'failed')
+          .map(key => r.indexErrors?.[key])
+        const cause = failures[0]
+        if (r.indexReady !== false || !states.every(v => ['cold', 'building', 'ready', 'failed'].includes(v)))
+          throw Error('invalid_warm')
+        // Only a single confirmed cause can authorize a fresh attempt.
+        if (indexFailures.has(cause) && failures.every(value => value === cause)) throw Error(cause)
+        throw Error('index_failed')
+      }
       if (states.some(v => !['cold', 'building', 'ready'].includes(v)) ||
           r.indexReady !== states.every(v => v === 'ready')) throw Error('invalid_warm')
       if (!wait || r.indexReady)

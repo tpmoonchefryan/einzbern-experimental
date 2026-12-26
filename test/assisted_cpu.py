@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run with the verified CPU interpreter and -IB. No model files or network required."""
 import importlib.util
+from hashlib import sha256
 import math
 from pathlib import Path
+import sqlite3
+import tempfile
+from types import SimpleNamespace
 import unittest
 import numpy as np
 
@@ -13,6 +17,48 @@ spec.loader.exec_module(cpu)
 
 
 class AssistedScores(unittest.TestCase):
+    def test_busy_codes_preserve_cause_but_never_infer_a_lock_from_text(self):
+        spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        self.assertEqual(worker.failure_code(ValueError("database is locked")), "worker_failure")
+        self.assertEqual(worker.failure_code(sqlite3.OperationalError("database is locked")), "index_storage")
+        for code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_BUSY | (2 << 8)):
+            error = sqlite3.OperationalError("private")
+            error.sqlite_errorcode = code
+            self.assertEqual(worker.failure_code(error), "index_busy")
+        with tempfile.TemporaryDirectory() as root:
+            cache = worker.DocumentIndex(Path(root) / "absent" / "index.sqlite")
+            self.assertIsNone(cache._db)
+            with self.assertRaises(sqlite3.Error) as error:
+                cache.db
+            self.assertEqual(worker.failure_code(error.exception), "index_storage")
+            self.assertIsNone(cache._db)
+            (Path(root) / "absent").mkdir()
+            cache.db.close()
+
+    def test_derived_vectors_reject_nonfinite_and_preserve_other_keys(self):
+        spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        cache = worker.DocumentIndex(":memory:")
+        self.addCleanup(lambda: cache.db.close())
+        model = SimpleNamespace(index_id="one", doc_prefix="passage: ", document=None, tokenizer=None, length=320)
+        worker.session = lambda _: None
+        worker.cpu.encode_onnx = lambda *_: np.ones((1, 384), dtype=np.float32)
+        rows = [dict(ref="r", text="fixture", revision="1", status="valid")]
+        cache.matrix(model, rows, "one")
+        key = cache.db.execute("SELECT id FROM embeddings").fetchone()[0]
+        cache.matrix(model, rows, "two")
+        fake = np.full((384,), np.nan, dtype="<f4").tobytes()
+        with cache.db:
+            cache.db.execute("UPDATE embeddings SET vector=?,digest=? WHERE id=?",
+                             (fake, sha256(key.encode() + fake).digest(), key))
+        with self.assertRaisesRegex(ValueError, "damaged_vector"):
+            cache.matrix(model, rows, "one")
+        self.assertEqual(cache.matrix(model, rows, "two")[1], 0)
+        self.assertEqual(cache.matrix(model, rows, "one")[1], 1)
+
     def test_subject_stays_inside_both_plain_texts(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
         semantic = importlib.util.module_from_spec(spec)

@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exercise an installed archive against an isolated cache, real model and synthetic Ether.
+// node eval/index-installed.mjs <archive> <sha256> <models> <matching installer> [--idle]
+import assert from 'node:assert/strict'
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, lstatSync, mkdirSync, mkdtempDisposableSync, realpathSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+
+process.umask(0o077)
+const [archive, hash, models, installer, idle] = process.argv.slice(2)
+assert(archive && models && installer && /^[0-9a-f]{64}$/u.test(hash) && (!idle || idle === '--idle'))
+const version = basename(archive).replace('.community.tar.gz', '')
+const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
+const root = realpathSync(scratch.path)
+const cwd = join(root, 'project'), app = join(root, '.local/share/emx'), device = join(root, '.einzbern')
+const library = join(root, 'Ether'), cli = join(device, 'engine/einzbern.mjs')
+const uv = name => execFileSync('uv', [name, 'dir'], { encoding: 'utf8' }).trim()
+const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, EMX_LAB_HOME: root, EINZBERN_HOME: device,
+  EMX_DIAGNOSTIC: '1', UV_OFFLINE: '1', HF_HUB_OFFLINE: '1', UV_CACHE_DIR: uv('cache'), UV_PYTHON_INSTALL_DIR: uv('python') }
+const settings = { cwd, env, encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 ** 2 }
+const invoke = promisify(execFile)
+const call = async (args, command = cli) => JSON.parse((await invoke(process.execPath, [command, ...args], settings)).stdout)
+const at = () => new Date().toISOString()
+const status = async () => (await call(['emx-status'])).response
+const checkedHead = async () => (await call(['rule-list', '--project', cwd])).headEventHash
+const results = []
+let service, db
+try {
+  mkdirSync(cwd)
+  const install = await call(['--version', version, '--archive', resolve(archive), '--sha256', hash,
+    '--model-archive', resolve(models)], resolve(installer))
+  assert(install.ok && install.archiveSha256 === hash && install.current.version === version)
+  await call(['init', '--workspace', library, '--project', cwd, '--at', at(), '--project-name', 'Index checks',
+    '--cloud-hosted', 'false'])
+  const project = (await call(['rule-list', '--project', cwd])).projectId
+  const flags = ['--workspace', library, '--project-id', project]
+  await call(['knowledge-init', '--workspace', library, '--acknowledge-disposable', 'true'])
+  let previous
+  const mutate = async n => {
+    const line = 'Batch transfer schedule ' + n
+    const created = await call(['knowledge-create', ...flags, '--at', at(), '--scope', 'project',
+      '--external-key', 'LAB-CASE-' + n, '--role-scopes', '-', '--category', 'workflow', '--kind', 'fact',
+      '--tags', 'record', '--subject', line, '--summary', line, '--snippet', line,
+      '--accountable-owner-id', 'owner:test', '--source-references', '-', '--retrieval', 'default',
+      '--freshness', 'fresh', '--last-verified', '-', '--stale-days', '-', '--export', 'metadata-only', '--body', line])
+    assert(created.id || created.ids?.length)
+    const m = await call(['minutes-record', ...flags, '--at', at(), '--actor', 'agent:lab',
+      '--external-key', 'SYN-INDEX-' + n, '--title', 'Record ' + n, '--summary', line,
+      '--decisions', 'Retain the number of batch ' + n,
+      ...(previous ? ['--supersedes', previous + '#D1=D1'] : [])])
+    assert(m.localCommitted && m.verifiedReadback)
+    previous = m.ids[0]
+    return checkedHead()
+  }
+  await mutate(0)
+  service = spawn(process.execPath, [join(device, 'engine', version, 'emx/hosts/memory.mjs')],
+    { cwd: app, env, stdio: ['ignore', 'ignore', 'inherit'] })
+  for (let i = 0; i < 300; i++) {
+    await delay(100)
+    assert.equal(service.exitCode, null)
+    if (existsSync(join(app, 'memory.sock')) && (await status()).ready) break
+  }
+  assert((await status()).ready && !(await status()).telemetry)
+  const warm = async () => {
+    const start = performance.now()
+    try {
+      const result = await call(['emx-warm', '--wait'])
+      return { ok: result.indexReady, head: result.head, diagnostic: result.diagnostic,
+        ms: Math.round(performance.now() - start) }
+    } catch (error) {
+      const line = error.stderr?.split('\n').find(v => v.startsWith('{"route"'))
+      if (!line) throw error
+      return { ok: false, diagnostic: JSON.parse(line), ms: Math.round(performance.now() - start) }
+    }
+  }
+  const first = await warm()
+  assert(first.ok && first.head === await checkedHead())
+  const path = join(app, 'index.sqlite')
+  assert(realpathSync(path) === path && lstatSync(path).isFile() && lstatSync(path).nlink === 1)
+  db = new DatabaseSync(path)
+  const samples = ['unlocked', 'short', 'long', 'sustained', 'corrupt']
+  for (const [i, name] of samples.entries()) {
+    const head = await mutate(i + 1)
+    const hold = { short: 1500, long: 4000, sustained: Infinity }[name]
+    if (name === 'corrupt') db.exec('UPDATE embeddings SET digest=zeroblob(32)')
+    if (hold) db.exec('BEGIN IMMEDIATE')
+    let result
+    try {
+      const pending = warm()
+      if (Number.isFinite(hold)) {
+        await delay(hold)
+        db.exec('ROLLBACK')
+      }
+      result = await pending
+    } finally { if (db.isTransaction) db.exec('ROLLBACK') }
+    const state = (await status()).projects[0]
+    const { attempts, retries, retryDetails, reason } = result.diagnostic
+    const row = { name, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, errors: state.indexErrors }
+    if (result.ok) assert.equal(result.head, head)
+    assert.equal(await checkedHead(), head)
+    if (!result.ok) {
+      if (name === 'corrupt') db.exec('DELETE FROM embeddings')
+      const recovery = await warm()
+      assert(recovery.ok && recovery.head === head)
+      row.freshRecoveryMs = recovery.ms
+    }
+    assert.equal(await checkedHead(), head)
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+    results.push(row)
+    console.error(JSON.stringify(row))
+  }
+  let afterIdle
+  if (idle) {
+    const head = await checkedHead()
+    await delay(52000)
+    const s = await status()
+    const start = performance.now()
+    const answer = await invoke(process.execPath, [cli, 'emx-warm', '--wait'], settings)
+    assert.equal(JSON.parse(answer.stdout).head, head)
+    const elapsedMs = Math.round(performance.now() - start)
+    const writer = await status()
+    const adv = Promise.all(['minutes', 'card'].map(async kind => {
+      const started = performance.now()
+      const p = invoke(process.execPath, [cli, 'emx-advise', kind], settings)
+      p.child.stdin.end('Review batch transfer schedule')
+      const r = JSON.parse((await p).stdout)
+      assert(r.response.headEventHash === head && r.diagnostic.head === head && r.diagnostic.route === 'model')
+      return { kind, ms: Math.round(performance.now() - started), poolHit: r.diagnostic.workerTiming?.poolHit }
+    }))
+    afterIdle = { residentBefore: s.writer, residentAfter: writer.writer, writers: writer.writerProcesses,
+      idleSeconds: 52, elapsedMs, advisory: await adv }
+    assert.equal(head, await checkedHead())
+  }
+  assert(!(await status()).telemetry && !existsSync(join(app, 'events.sqlite')))
+  console.log(JSON.stringify({ version, hash, installed: install.installTreeDigest, firstMs: first.ms, results, afterIdle }, null, 2))
+} finally {
+  db?.close()
+  if (service && service.exitCode === null && !service.signalCode) {
+    const end = once(service, 'exit')
+    service.kill()
+    await end
+  }
+  scratch.remove()
+}
