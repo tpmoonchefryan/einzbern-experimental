@@ -42,7 +42,9 @@ export async function decide(generation, runtime, req, start = performance.now()
     chosen = ranked.filter(ref => matched.has(ref))
   }
   let retry
-  if (mode === 'assisted' && n && !hard.named.length && prediction.reason_code === 'ABSTAIN') {
+  const retryable = (mode === 'assisted' && prediction.reason_code === 'ABSTAIN') ||
+    (mode === 'fusion' && prediction.reason_code === 'NO_TERM_SUPPORT')
+  if (read && retryable && n && !hard.named.length && prediction.abstain) {
     const match = retryTarget(pool, query)
     if (match && !generation.constraints(match.term).named.length) {
       requireValue(generation.valid(), 'snapshot_changed')

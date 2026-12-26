@@ -121,6 +121,7 @@ try {
       const unrelated = call(['recall', ...flags, '--at', now(), '--view', 'candidates', '--query', 'xyznomatch78240'])
       assert.deepEqual(unrelated.value.context, [])
     }
+    if (policy === 'fusion') assert.equal(r.diagnostic.selection, 'confirmed_tool')
     const line = r.value.context.find(s => s.endsWith(card))
     assert(line && !line.includes('--auth'), JSON.stringify({ card, diagnostic: r.diagnostic, context: r.value.context }))
     const evidence = e('recall-read', '--workspace', library, '--at', now(), '--full', 'true', '--refs', card)

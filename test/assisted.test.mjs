@@ -154,3 +154,26 @@ test('default fusion uses no R adapter, matches the handoff and only offers supp
   const w = await decide(generation(), engine, { ...request, slot: 'W', kind: 'card' })
   assert.deepEqual(w.response.suggestions, [fillers[1].ref])
 })
+
+test('fusion can confirm a unique pair after insufficient terms, only for a read without pins', async () => {
+  for (const [slot, query, calls] of [['R', handoff.query, 2], ['R', 'LAW ' + handoff.query, 1],
+    ['R', 'Colab CLI', 1], ['W', handoff.query, 1]]) {
+    const inputs = []
+    const engine = { readPolicy: 'fusion', projected: async (...args) => {
+      inputs.push(args[3])
+      const pred = await runtime('fusion', inputs.length === 1).projected(...args)
+      if (inputs.length === 1) pred.reason_code = 'NO_TERM_SUPPORT'
+      else pred.ranked.reverse()
+      return pred
+    } }
+    const out = await decide(generation(), engine, { ...request, slot, kind: 'card', query })
+    assert.equal(inputs.length, calls)
+    if (calls === 2) {
+      assert.equal(inputs[1], 'colab cli')
+      assert.deepEqual(out.result.refs, [auth.ref])
+      assert.equal(out.trace.model.selection, 'confirmed_tool')
+    } else {
+      assert.equal(out.trace.model.retry, undefined)
+    }
+  }
+})
