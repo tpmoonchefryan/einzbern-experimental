@@ -85,7 +85,11 @@ function lookup(req, key) {
     data.header.headEventHash && data.header.governanceReview.reasonCode !== 'GOVERNANCE_INCOMPLETE',
     'invalid_projection')
   const expires = data.expires ?? Infinity
-  const gen = prepare(data, () => projects.get(key) === gen && Date.now() <= expires)
+  const accepted = Date.now()
+  const gen = prepare(data, () => {
+    const now = Date.now()
+    return projects.get(key) === gen && accepted <= now && now <= expires
+  })
   if (projects.size >= 12 && !projects.has(key)) projects.delete(projects.keys().next().value)
   gen.index = createIndex(gen, (slot, pool, id, kind) => {
     const prime = runtime => runtime.projected(slot, key, pool, 'warm', new Date().toISOString(), id, [], kind)

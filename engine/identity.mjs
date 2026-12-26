@@ -1,6 +1,6 @@
 import { labEntry, labPath, labRoot } from './lab.mjs'
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statfsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { readUserCrestPath } from '../.baselines/einzbern/dist/build/packages/core/src/machine-settings.js'
 import { requireValue } from '../runtime/contract.mjs'
@@ -10,6 +10,30 @@ function same(a, b) {
   return a === b || Boolean(a && b && a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink &&
     a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs && a.birthtimeNs === b.birthtimeNs &&
     a.size === b.size && a.mode === b.mode && a.blocks === b.blocks)
+}
+
+// Only used across process restarts. A metadata fingerprint is not proof
+// that a previously validated projection matches today's local source.
+function contentDigest(paths, proof) {
+  const hash = createHash('sha256').update(proof.key)
+  const buffer = Buffer.allocUnsafe(256 * 1024)
+  for (const [path, entry] of paths) {
+    if (!entry?.isFile()) continue
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      requireValue(same(entry, fstatSync(fd, stats)), 'snapshot_changed')
+      let left = Number(entry.size)
+      while (left > 0) {
+        const n = readSync(fd, buffer, 0, Math.min(left, buffer.length))
+        requireValue(n > 0, 'snapshot_changed')
+        hash.update(buffer.subarray(0, n))
+        left -= n
+      }
+      requireValue(same(entry, fstatSync(fd, stats)), 'snapshot_changed')
+    } finally { closeSync(fd) }
+  }
+  requireValue(proof(), 'snapshot_changed')
+  return hash.digest()
 }
 
 // Cover every source and its directory (including additions, removals and renames).
@@ -34,7 +58,7 @@ export function inventory(root, userRoot, device, lab) {
   }
   visit(root, true)
   visit(userRoot, true)
-  for (const name of ['registry.json', 'machine-settings.json', 'engine/current', 'user-disabled',
+  for (const name of ['registry.json', 'device.json', 'machine-settings.json', 'engine/current', 'user-disabled',
     'engine-model-policy.json', 'storage-location.json']) visit(join(device, name))
   const proof = () => {
     for (const [path, original] of paths) {
@@ -45,12 +69,16 @@ export function inventory(root, userRoot, device, lab) {
     return true
   }
   const hash = createHash('sha256')
+  let bytes = 0
   for (const [path, entry] of paths) {
+    if (entry?.isFile()) bytes += Number(entry.size)
     const stamp = entry ? [entry.dev, entry.ino, entry.nlink, entry.ctimeNs, entry.mtimeNs,
       entry.birthtimeNs, entry.size, entry.mode, entry.blocks].join('/') : 'absent'
     hash.update(path + '\0' + stamp + '\0')
   }
   proof.key = hash.digest('hex')
+  proof.bytes = bytes
+  proof.contentDigest = () => contentDigest(paths, proof)
   return proof
 }
 

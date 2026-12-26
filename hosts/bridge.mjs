@@ -105,7 +105,7 @@ export async function hosted(request, resolveCurrent, allowPins = false) {
   return requestOnce(request, resolveCurrent, allowPins)
 }
 
-async function requestOnce(request, resolveCurrent, allowPins, control) {
+async function requestOnce(request, resolveCurrent, allowPins, control, retain = false) {
   control?.mark('binding')
   if (process.env.EINZBERN_HOME && process.env.EINZBERN_HOME !== device) throw Error('different_device')
   const { bindingFor, sourceProof, confirmScope } = await import('../engine/identity.mjs')
@@ -122,12 +122,22 @@ async function requestOnce(request, resolveCurrent, allowPins, control) {
   // recall deadline independent of the first shadow event.
   const timeout = request.slot === 'T' ? 15000 : 1000
   const limit = ms => request.slot === 'W' ? control.remaining() : Math.min(ms, control?.remaining() ?? ms)
-  let generation
+  let generation, projectionSource
   async function project() {
     control?.mark('projection')
     const { buildGeneration } = await import('../engine/generation.mjs')
-    generation ??= await buildGeneration(binding, device, new Date().toISOString(), proof)
+    const { localRestart } = await import('../engine/restart.mjs')
+    const record = localRestart(directory, version, binding, proof)
+    const since = Date.now()
+    if (!generation) {
+      generation = record?.restore()
+      projectionSource = generation ? 'verified_restart' : 'engine'
+      generation ??= await buildGeneration(binding, device, new Date(since).toISOString(), proof)
+    }
     await confirmScope(request, resolveCurrent, binding, proof, device)
+    if (retain && request.slot === 'warm' && projectionSource === 'engine' && record?.save(generation, since))
+      projectionSource = 'engine_saved'
+    if (!generation.valid()) throw Error('snapshot_changed')
     return generation
   }
   async function build() {
@@ -181,6 +191,8 @@ async function requestOnce(request, resolveCurrent, allowPins, control) {
     if (error.message === 'snapshot_changed') control?.raced?.(proof.key)
     throw error
   }
+  if (process.env.EMX_DIAGNOSTIC === '1' && projectionSource)
+    reply.diagnostic = { ...reply.diagnostic, projectionSource }
   return reply
 }
 
@@ -245,8 +257,9 @@ async function runManual(args) {
   }
   const options = { cwd: process.cwd(), host: 'cli' }
   if (args[0] === 'emx-warm' && (args.length === 1 || args.length === 2 && args[1] === '--wait')) {
+    const wait = args[1] === '--wait'
     const result = await warmIndex((start, control) =>
-      requestOnce({ ...options, slot: 'warm', start }, undefined, false, control), args[1] === '--wait')
+      requestOnce({ ...options, slot: 'warm', start }, undefined, false, control, start && wait), wait)
     return { ...result.response, elapsedMs: result.diagnostic.elapsedMs,
       ...(process.env.EMX_DIAGNOSTIC === '1' ? { diagnostic: result.diagnostic } : {}) }
   }

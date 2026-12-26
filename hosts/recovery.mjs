@@ -112,9 +112,10 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
 // A failed job, missing index or a changed binding cannot be reported as ready.
 export function warmIndex(request, wait, options = {}) {
   return recover('warm', async control => {
-    let epoch, head, polls = 0
+    let epoch, head, projectionSource, polls = 0
     for (;;) {
       const result = await request(!polls, control)
+      projectionSource ??= result.diagnostic?.projectionSource
       const r = result.response
       if (!result.epoch || !r?.head || !r.indexes) throw Error('invalid_warm')
       epoch ??= result.epoch
@@ -125,7 +126,8 @@ export function warmIndex(request, wait, options = {}) {
       if (states.some(v => !['cold', 'building', 'ready'].includes(v)) ||
           r.indexReady !== states.every(v => v === 'ready')) throw Error('invalid_warm')
       if (!wait || r.indexReady)
-        return { ...result, diagnostic: { route: r.indexReady ? 'ready' : 'building', slot: 'warm', polls } }
+        return { ...result, diagnostic: { route: r.indexReady ? 'ready' : 'building', slot: 'warm', polls,
+          ...(projectionSource ? { projectionSource } : {}) } }
       control.mark('poll')
       await (options.pause ?? sleep)(Math.min(100 * 2 ** Math.min(polls++, 4), 1500, control.remaining()))
       control.remaining()
