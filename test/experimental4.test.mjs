@@ -82,7 +82,8 @@ const pool = [work, current, card, old]
 const prep = (bytes = 1600) => prepare({ pool, workspaceId: 'lib', projectId: 'p',
   header: { headEventHash: 'h', perPromptBytes: bytes } }, () => true)
 const scores = (...values) => values.map((score, i) => ({ ref: pool[i].ref, score }))
-const linked = scores(0.34, 0.31, 0.17)
+const contrasted = signals => signals.map(item => ({ ...item, background_peak: .11, background_rms: .07 }))
+const linked = contrasted(scores(0.34, 0.31, 0.17))
 const req = { slot: 'R', query: '此前的任务决定是什么', limit: 3 }
 const worker = {
   readPolicy: 'fusion', projected: async () => ({ ranked: scores(3,2,1), abstain: true,
@@ -125,6 +126,48 @@ test('cross-script recheck cannot infer links, force a competing card, or resolv
   assert.deepEqual(semanticChoice(agree, pool, links, 1).refs, [work.ref])
 })
 
+test('narrow cross-language work matches require both the graph and distinct project evidence', async () => {
+  const g = prep()
+  const links = g.constraints('query').links
+  const weak = contrasted(scores(.25,.14,.13))
+  const choose = (e=weak, p=g.eligible, graph=links, n=3) => semanticChoice(e,p,graph,n)
+  assert.deepEqual(choose(), { refs:[current.ref,work.ref,card.ref], reason:'cross_language_corroborated' })
+  assert.deepEqual(choose(undefined,undefined,undefined,2).refs, [current.ref,work.ref])
+  assert.equal(choose(undefined,undefined,undefined,1), undefined)
+  assert.equal(choose(undefined,undefined,new Map()), undefined)
+  assert.equal(choose(undefined,undefined,new Map([[work.ref,[current.ref,'another']]])), undefined)
+  assert.equal(choose(scores(.25,.14,.13)), undefined)
+  assert.equal(choose(contrasted(scores(.25,.14,.09))), undefined)
+  assert.equal(choose(contrasted(scores(.25,.13,.13))), undefined)
+  const reversed = contrasted(scores(.25,.12,.13)).sort((a,b) => b.score - a.score)
+  assert.equal(choose(reversed), undefined)
+  assert.equal(choose(weak.map(row => ({ ...row, background_rms: null }))), undefined)
+  assert.equal(choose(weak.map(row => ({ ...row, background_peak: null }))), undefined)
+  assert.equal(choose(contrasted(scores(.25,.18,.16))), undefined)
+  const background = weak.map(r=>({...r,background_peak:.21}))
+  assert.equal(choose(background), undefined)
+  const tied = contrasted(scores(.26,.25,.14)).map(r=>({...r,background_peak:.16,background_rms:.09}))
+  assert.deepEqual(choose(tied).refs, [current.ref,work.ref,card.ref])
+  assert.equal(choose(tied.map(r=>({...r,background_rms:.12}))), undefined)
+  for (const conflict of [
+    {...card,scope:'user'}, {...card,title:'Generic reminders'}, {...card,title:work.title+' ['+work.key+']'},
+    {...card,status:'obsolete'}, {...card,title:'Retain ['+work.key+'9]'},
+  ]) assert.equal(choose(undefined,[work,current,conflict]), undefined)
+  for (const conflict of [work,card,current]) {
+    const row={...conflict,ref:'extra'}
+    assert.equal(choose(undefined,[...g.eligible,row]), undefined)
+    const ev=[...weak,{...weak.at(-1),ref:'extra',score:.12}]
+    if (conflict !== current) assert.equal(choose(ev,[...g.eligible,row]), undefined)
+  }
+  assert.equal(choose(undefined,[work,{...current,status:'obsolete'},card]),undefined)
+  const stub = { ...worker, projected:async (...args)=>({...await worker.projected(...args),cross_language:weak}) }
+  const delivered = await decide(g,stub,req)
+  assert.deepEqual(delivered.result.refs, [current.ref,work.ref,card.ref])
+  assert.equal(delivered.trace.model.abstain,true)
+  await assert.rejects(decide(prep(4),stub,req),/mandatory_over_budget/)
+  assert.deepEqual((await decide(g,stub,{...req,query:old.ref})).result.refs,[current.ref])
+})
+
 test('semantic evidence must be unique, ordered, finite and belong to the returned R ranking', () => {
   const request = { trace_id: 'a', slot: 'R', candidates: pool.slice(0,3) }
   const prediction = { trace_id: 'a', slot: 'R', abstain: true, reason_code: 'NO_TERM_SUPPORT',
@@ -132,7 +175,9 @@ test('semantic evidence must be unique, ordered, finite and belong to the return
   const validate = cross_language => validatePrediction(request, { ...prediction, cross_language }, 'b')
   validate(linked)
   for (const bad of [[linked[0], linked[0]], scores(.2,.3), scores(1.1), scores(NaN),
-    [{ ref: old.ref, score: .6 }], [{ ...linked[0], dense: .85, gap: -1 }]]) {
+    [{ ref: old.ref, score: .6 }], [{ ...linked[0], dense: .85, gap: -1 }],
+    [{...linked[0],background_peak:NaN}], [{...linked[0],background_rms:0}],
+    [{...linked[0],background_peak:1.2}], [{...linked[0],background_rms:undefined}]]) {
     assert.throws(() => validate(bad), /invalid_semantic_evidence/)
   }
 })

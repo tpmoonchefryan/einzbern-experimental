@@ -9,6 +9,7 @@
 - Report structured failures and retries on demand. Keep decision reminders for empty historical queries separate from retrieved evidence.
 - Add isolated post-seal replay and local recovery ablations to the source checkout.
 - Recheck English and Chinese retrieval after weak lexical support. Use frozen E5, a bounded shortlist and the engine's active successor links. Keep explicit references and byte limits authoritative.
+- Compare weak cross-language matches against fixed reference sentences. Require the sole work item, its current decision, a distinct project card and a complete eligible pool for the extra recovery path.
 - Allow further W retries only for a raced new local inventory in the original scope, capped at sixteen attempts within the same deadline. Let a failed final proof cancel older queued drafts on the next observed change.
 - Retry transient W draft failures within a shared deadline. Require the same library, project and user store on every attempt. Preserve deferrals and fail closed on invalid responses.
 - Measure candidate entries and UTF-8 bytes at CLI and hook output. Separate client delivery, server emission and external acknowledgement. Keep persistent telemetry off by default.

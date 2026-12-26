@@ -13,6 +13,43 @@ spec.loader.exec_module(cpu)
 
 
 class AssistedScores(unittest.TestCase):
+    def test_reference_contrast_uses_fixed_anchors_and_current_scope_only(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        worker = semantic.CrossLanguage()
+        rng = np.random.default_rng(1202)
+        q = semantic.unit(rng.normal(size=12))
+        seen = []
+        def encode(texts):
+            values = semantic.unit(rng.normal(size=(len(texts),12)))
+            seen.append(values)
+            return values
+        rows = [{"ref": name, "status": status, "text": "Title with an operational description"}
+                for name, status in [("w","valid"),("m","valid"),("o","obsolete")]]
+        cache = {}
+        dense = np.array([.8,.7,.6])
+        def get():
+            return worker.evidence("已经确认的项目决定", q, dense, rows, encode, cache)
+        result = get()
+        self.assertEqual(set(cache), {"w", "m"})
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(get(), result)
+        self.assertEqual(len(seen), 3)
+        normq = semantic.unit(q - seen[1].mean(axis=0))
+        for item in result:
+            doc = cache[item["ref"]]
+            a = semantic.unit(seen[0] - seen[0].mean(axis=0)) @ normq
+            b = semantic.unit(seen[1] - seen[1].mean(axis=0)) @ doc
+            self.assertAlmostEqual(item['score'], float(doc @ normq), places=5)
+            self.assertAlmostEqual(item['background_peak'], max(a.max(), b.max()), places=5)
+            self.assertAlmostEqual(item['background_rms'], max(.05, np.sqrt((a*a).mean()),
+                                                               np.sqrt((b*b).mean())), places=5)
+        get_again = worker.evidence("已经确认的项目决定", q, dense, rows, encode, {})
+        self.assertEqual(len(seen),4)
+        self.assertNotEqual(result,get_again)
+        self.assertEqual(worker.evidence("ABC-1",q,dense,rows,encode,cache),[])
+
     def test_advice_gelu_exact_for_noncontiguous_views_and_singletons(self):
         module = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
         worker = importlib.util.module_from_spec(module)

@@ -49,6 +49,7 @@ class CrossLanguage:
 
     def __init__(self):
         self.means = None
+        self.backgrounds = None
 
     def evidence(self, text, query, dense, candidates, encode, cache):
         source = language(text)
@@ -61,7 +62,9 @@ class CrossLanguage:
         if not subset:
             return []
         if self.means is None:
-            self.means = [encode(list(side)).mean(axis=0) for side in zip(*REFERENCE)]
+            anchors = [encode(list(side)) for side in zip(*REFERENCE)]
+            self.means = [rows.mean(axis=0) for rows in anchors]
+            self.backgrounds = [unit(rows - mean) for rows, mean in zip(anchors, self.means, strict=True)]
         missing = [row for row in subset if row["ref"] not in cache]
         if missing:
             # The cache belongs to one validated immutable generation, never to a global ref.
@@ -69,9 +72,20 @@ class CrossLanguage:
             for row, value in zip(missing, values, strict=True):
                 cache[row["ref"]] = unit(value - self.means[target])
         docs = np.stack([cache[row["ref"]] for row in subset])
-        scores = docs @ unit(query - self.means[source])
-        result = sorted(({"ref": row["ref"], "score": round(float(score), 6)}
-                         for row, score in zip(subset, scores, strict=True)),
+        centered = unit(query - self.means[source])
+        scores = docs @ centered
+        # Compare in both directions against the fixed, unrelated sentences.
+        # The scale is a reference RMS, not a probability or a trained threshold.
+        # No new inference or persistent cache entries are needed.
+        forward = self.backgrounds[target] @ centered
+        reverse = docs @ self.backgrounds[source].T
+        peaks = np.maximum(np.max(forward), np.max(reverse, axis=1))
+        scales = np.maximum(0.05, np.sqrt(np.maximum(np.mean(forward ** 2),
+                                                     np.mean(reverse ** 2, axis=1))))
+        result = sorted(({"ref": row["ref"], "score": round(float(score), 6),
+                          "background_peak": round(float(peak), 6),
+                          "background_rms": round(float(scale), 6)}
+                         for row, score, peak, scale in zip(subset, scores, peaks, scales, strict=True)),
                         key=lambda item: -item["score"])
         # Strong independent agreement must beat the full pool, including the other script.
         if len(top) > 1 and result[0]["ref"] == candidates[top[0]]["ref"]:

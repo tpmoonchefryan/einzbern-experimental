@@ -88,6 +88,9 @@ export function validatePrediction(request, output, expectedBundle) {
     requireValue(request.slot === 'R' && output.abstain && output.reason_code === 'NO_TERM_SUPPORT' &&
       Array.isArray(evidence) && evidence.length <= 12 && evidence.every((item, i) =>
         ranked.has(item?.ref) && Number.isFinite(item.score) && Math.abs(item.score) <= 1.000001 &&
+        ((item.background_peak === undefined && item.background_rms === undefined) ||
+          (Number.isFinite(item.background_peak) && Math.abs(item.background_peak) <= 1.000001 &&
+           Number.isFinite(item.background_rms) && item.background_rms >= .05 && item.background_rms <= 1.000001)) &&
         ((item.dense === undefined && item.gap === undefined) ||
           (i === 0 && Number.isFinite(item.dense) && Math.abs(item.dense) <= 1.000001 &&
             Number.isFinite(item.gap) && item.gap >= 0 && item.gap <= 2.000002)) &&
