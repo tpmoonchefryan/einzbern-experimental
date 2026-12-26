@@ -1,4 +1,4 @@
-import { labPath, labRoot } from './lab.mjs'
+import { labEntry, labPath, labRoot } from './lab.mjs'
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -22,7 +22,7 @@ export function inventory(root, userRoot, device, lab) {
     const stat = lstatSync(path, stats)
     paths.set(path, stat)
     if (!stat) return
-    if (lab) requireValue(stat.dev === lab.dev && stat.uid === BigInt(process.getuid()), 'outside_linux_lab')
+    if (lab) labEntry(lab, path, stat)
     requireValue(!stat.isSymbolicLink() && (stat.isDirectory() || (stat.isFile() && stat.nlink === 1n)),
       'unsafe_source')
     if (recursive && stat.isDirectory()) {
@@ -38,7 +38,9 @@ export function inventory(root, userRoot, device, lab) {
     'engine-model-policy.json', 'storage-location.json']) visit(join(device, name))
   const proof = () => {
     for (const [path, original] of paths) {
-      if (!same(original, lstatSync(path, stats))) return false
+      const current = lstatSync(path, stats)
+      if (!same(original, current)) return false
+      if (lab && current) labEntry(lab, path, current)
     }
     return true
   }
