@@ -1,0 +1,24 @@
+{
+  "name": "einzbern-experimental",
+  "version": "5.11.2-experimental.10",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.16.0"
+  },
+  "scripts": {
+    "bootstrap": "node scripts/baselines.mjs --fetch --build",
+    "verify": "node scripts/baselines.mjs",
+    "test": "node --test test/*.test.mjs",
+    "demo": "node emx demo --no-trace",
+    "eval:fixtures": "node eval/fixtures.mjs",
+    "eval:catalog": "node eval/catalog.mjs",
+    "test:cpu": "node eval/cpu.mjs",
+    "helper:render": "node scripts/helper.mjs render",
+    "helper:verify": "node scripts/helper.mjs verify",
+    "pack:release": "node scripts/pack-release.mjs",
+    "release:preflight": "node scripts/preflight.mjs"
+  },
+  "license": "Apache-2.0",
+  "repository": "github:tpmoonchefryan/einzbern-experimental"
+}

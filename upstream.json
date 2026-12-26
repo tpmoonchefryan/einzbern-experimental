@@ -1,0 +1,15 @@
+{
+  "version": "5.11.1",
+  "repositories": [
+    {
+      "name": "einzbern",
+      "url": "https://github.com/tpmoonchefryan/einzbern.git",
+      "commit": "163b2391df9093cd388a3608eb721a32a1762c9e"
+    },
+    {
+      "name": "mana-orchestrate",
+      "url": "https://github.com/tpmoonchefryan/mana-orchestrate.git",
+      "commit": "6ebaa81b769e36a1e4484fb70252551dd337d076"
+    }
+  ]
+}

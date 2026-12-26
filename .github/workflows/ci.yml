@@ -1,0 +1,36 @@
+name: Experimental engine checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.16.0
+      - name: Acquire pinned build dependencies
+        env:
+          EMX_PINNED_PNPM: '1'
+        run: |
+          npm install --global pnpm@11.3.0 --ignore-scripts --no-audit --no-fund
+          npm run bootstrap
+      - name: Verify the sources and run the test suite
+        run: |
+          npm run verify
+          npm test
+      - name: Rebuild twice and exercise the actual installer offline
+        run: |
+          npm run release:preflight -- --out "$RUNNER_TEMP/preflight"
+          cat "$RUNNER_TEMP/preflight/preflight.json" >> "$GITHUB_STEP_SUMMARY"

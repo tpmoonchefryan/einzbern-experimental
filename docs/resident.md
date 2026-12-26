@@ -1,0 +1,48 @@
+# 常驻服务与回切
+
+Einzbern Experimental 可直接用规则召回。常驻模型是可选组件。本轮公开源码包括推理代码、测试和校验契约，不包含训练交付物、模型权重、个人库或索引。没有匹配模型包时请使用规则路径，不启动服务。
+
+## 检查设备
+
+```sh
+device="${EINZBERN_HOME:-$HOME/.einzbern}"
+engine="$device/engine/einzbern.mjs"
+node "$engine" engine-list
+node "$engine" emx-telemetry status
+node "$engine" doctor --project "$PWD"
+```
+
+项目已登记且已配置宿主时，常规提示提交和受支持的候选召回走原启动器。服务离线、视图不支持或校验失败时，召回回到原引擎。单次强制使用规则可在命令前设 `EMX_NATIVE_RECALL=1`。模型没有写入接口。原始证据、项目授权、治理与写入仍由引擎负责。详见[守卫和隐私](guard-privacy.md)。
+
+## 可选的 macOS 服务
+
+以下仅适用于默认设备目录、已安装的匹配版本、已授权的完整 CPU 模型交付物和 Node.js 24.16.0。模型目录必须匹配源码锁定的 SHA256SUMS，包含已核验的 Python 推理脚本。使用专门的测试设备时不应接管日用的登录启动项。安装依赖前检查网络和宿主授权。
+
+```sh
+runtime="$HOME/.einzbern/engine/5.11.2-experimental.10/emx"
+state="$HOME/.local/share/emx"
+umask 077
+mkdir -p "$state"
+uv venv --python 3.11 "$state/cpu"
+uv pip install --python "$state/cpu/bin/python" -r "$runtime/runtime/requirements.txt"
+EMX_RUN="$VERIFIED_MODEL_DIRECTORY" node "$runtime/scripts/models.mjs"
+```
+
+若该环境已存在，请先核验并复用。执行 `node "$runtime/scripts/service.mjs" attach` 会注册当前用户的登录启动项并检查受支持的宿主。服务使用私有 Unix socket。在安装 OpenCode 插件或调整 DSH 超时之前，先核对用户选择。DSH 默认检查 web，其他已选配置可以通过 `EMX_DSH_PROFILES` 传入逗号分隔的配置名。不会覆盖已有用户设置。
+
+```sh
+node "$engine" emx-status
+node "$engine" emx-telemetry status
+```
+
+服务应返回 `ready` 和 `enabled`，新设备的 `telemetry` 应为 false。网络驱动器上的记忆由已授权的前台引擎读取并复核。后台进程不会主动扫描用户的云端盘。诊断输出可能包含设备信息，请勿公开。
+
+## 回切
+
+1. 先记录 `engine-list` 的当前版和前一版。已启用登录自启时，从对应的部署目录执行 `node "$runtime/scripts/service.mjs" rollback`。它会验证配置摘要、卸载服务并恢复本次修改过的宿主设置。
+2. 对于 `attach`，上述命令只撤销服务接入。对于开发者从源码执行的 `install`，该命令还会调用引擎回切。再次读取 `engine-list`。确认仍需切换并且确有可用前一版时，才执行 `node "$engine" engine-rollback --at "$(date -u +%FT%TZ)"`。
+3. 从已注册项目再跑 doctor 和一条已知引用的召回。核对当前引擎版本、守卫和埋点开关。软件回切不会自动覆盖数据或删除旧事件。
+
+## 记忆恢复验证
+
+从已注册项目运行源码仓的 `node scripts/snapshot.mjs backup`。保管结果中的私有 `directory`。用 `node scripts/snapshot.mjs rehearse "$directory"` 在独立副本检查清单、文件摘要和事件链。真实恢复前确认当前写入方已停止、另存当前现场，再按安装版的恢复指南操作。云端同步状态需要另外确认。切勿将个人数据或恢复点加入发布归档。

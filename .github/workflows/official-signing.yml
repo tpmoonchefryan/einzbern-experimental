@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: Apache-2.0
+# Adapted from Einzbern 5.11.1. Manual protected-channel verification only.
+name: Experimental release attestations
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: official-signing
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'tpmoonchefryan/einzbern-experimental' && github.repository_id == '1512085825' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '253097889' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.16.0
+      - id: version
+        working-directory: engine
+        run: |
+          set -euo pipefail
+          v="$(node -p "require('./package.json').version")"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+-experimental\.[0-9]+$ ]]
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: tpmoonchefryan/mana-orchestrate-experimental
+          ref: refs/tags/v${{ steps.version.outputs.version }}
+          path: helper
+          persist-credentials: false
+      - name: Rebuild tagged artifacts and materialize the frozen dependency store
+        working-directory: engine
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@11.3.0 --ignore-scripts --no-audit --no-fund --no-update-notifier
+          test "$(pnpm --version)" = 11.3.0
+          node scripts/baselines.mjs --fetch
+          cmp distribution/pnpm-lock.yaml .baselines/einzbern/pnpm-lock.yaml
+          root="$PWD"
+          cd .baselines/einzbern
+          node scripts/dependency-materialization.mjs --mode fetch --materialization "$root/../dependencies" --allow-network-fetch > "$root/../producer.json"
+          TCRN_DEPENDENCY_MANIFEST_SHA256="$(node -p "require('$root/../producer.json').manifestSha256")"
+          export TCRN_DEPENDENCY_MANIFEST_SHA256
+          node scripts/dependency-materialization.mjs --mode populate --materialization "$root/../dependencies" --target-store "$root/../build-store"
+          pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir "$root/../build-store" --config.cache-dir="$root/../build-store/verification"
+          pnpm run build
+          cd "$root"
+          npm run verify
+          npm test
+          node scripts/helper.mjs verify ../helper > ../helper.json
+          mkdir ../packages
+          node scripts/pack-release.mjs --out ../packages > ../pack.json
+          node skill/mana-orchestrate-experimental/scripts/create-skill-archive.mjs --output "../packages/mana-orchestrate-experimental-$VERSION.json"
+          cp ../dependencies/dependency-materialization.json ../packages/
+          tar -C ../dependencies -czf ../packages/dependencies.tar.gz dependency-materialization.json store
+      - name: Check annotated tag objects and both commits
+        working-directory: engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/signing/release.mjs assemble ../packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inputs
+          path: packages/
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    needs: build
+    environment: official-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.16.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-inputs
+          path: packages
+      - working-directory: packages
+        run: sha256sum --check --strict subjects.sha256
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: packages/subjects.sha256
+          create-storage-record: false
+      - name: Verify public provenance before staging
+        working-directory: engine
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: node scripts/signing/release.mjs seal ../packages "$BUNDLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-inputs
+          path: packages/
+          if-no-files-found: error
+          retention-days: 7
+
+  review:
+    needs: attest
+    environment: official-drafts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.16.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-inputs
+          path: packages
+      - name: Review both signed inventories before maintainer approval
+        working-directory: engine
+        run: node scripts/signing/release.mjs review ../packages >> "$GITHUB_STEP_SUMMARY"
+
+  approval:
+    needs: review
+    environment: official-publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.16.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-inputs
+          path: packages
+      - name: Confirm the signed inputs approved for local delivery
+        working-directory: engine
+        run: node scripts/signing/release.mjs review ../packages >> "$GITHUB_STEP_SUMMARY"

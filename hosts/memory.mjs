@@ -1,0 +1,230 @@
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto'
+import { createServer } from 'node:net'
+import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { prepare } from '../engine/generation.mjs'
+import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
+import { decide } from '../policies/resident.mjs'
+import { replay } from '../policies/replay.mjs'
+import { trigger } from './protocol.mjs'
+import { ReplayError, requireValue } from '../runtime/contract.mjs'
+import { Resident } from '../runtime/resident.mjs'
+import { runId } from '../runtime/antigravity.mjs'
+import { Journal, opaque } from '../traces/store.mjs'
+import { consent } from '../traces/consent.mjs'
+import { manual, directory, version, socketPath } from './bridge.mjs'
+
+process.umask(0o077)
+const home = process.env.EINZBERN_HOME || join(homedir(), '.einzbern')
+const run = join(directory, runId)
+const createModel = () => new Resident(run, { cache: join(directory, 'index.sqlite'), timeoutMs: 600000 })
+const reader = createModel()
+let writer
+let release
+const projects = new Map()
+const secret = randomBytes(32)
+let telemetry
+let ready = false
+let count = 0
+
+function recorder() {
+  const generation = consent(directory)
+  if (generation === (telemetry?.generation ?? null)) return telemetry
+  const prior = telemetry
+  telemetry = undefined
+  prior?.timing?.close()
+  prior?.journal.close()
+  if (generation) {
+    telemetry = { generation, hosts: Object.create(null), turns: new Map(),
+      journal: new Journal(directory, 64, () => consent(directory) === generation),
+      stats: { served: 0, fallback: 0, failures: {}, rebuilds: 0 } }
+  }
+  return telemetry
+}
+
+function enabled() {
+  return !existsSync(join(home, 'user-disabled')) &&
+    JSON.parse(readFileSync(join(home, 'engine/current'), 'utf8')).version === version
+}
+
+function failure(error) {
+  const code = error instanceof ReplayError ? error.message : error.reasonCode || 'service_unavailable'
+  const stats = recorder()?.stats
+  if (stats) stats.failures[code] = (stats.failures[code] ?? 0) + 1
+  return code
+}
+
+async function resolveScope(req) {
+  const { entries } = await readRegistry(home)
+  requireValue(entries.some(item => item.libraryId === req.workspaceId &&
+    item.projectId && item.projectId === req.project), 'unregistered_project')
+  return req.workspaceId + '/' + req.project
+}
+
+function lookup(req, key) {
+  const existing = projects.get(key)
+  if (existing?.epoch === req.epoch && existing.valid()) return existing
+  if (!req.projection) throw new ReplayError('need_projection')
+  const data = req.projection
+  requireValue(data.workspaceId === req.workspaceId && data.epoch === req.epoch && data.projectId === req.project &&
+    data.header.workspaceId === req.workspaceId && data.header.governanceReview?.targetProjectId === req.project &&
+    data.header.headEventHash && data.header.governanceReview.reasonCode !== 'GOVERNANCE_INCOMPLETE',
+    'invalid_projection')
+  const epoch = req.epoch
+  const expires = data.expires ?? Infinity
+  const gen = prepare(data, () => projects.get(key)?.epoch === epoch && Date.now() <= expires)
+  if (projects.size >= 12 && !projects.has(key)) projects.delete(projects.keys().next().value)
+  projects.set(key, gen)
+  if (telemetry) telemetry.stats.rebuilds++
+  return gen
+}
+
+function releaseWriter() {
+  clearTimeout(release)
+  release = setTimeout(() => {
+    writer?.close()
+    writer = undefined
+  }, 45000)
+  release.unref()
+}
+
+async function handle(req) {
+  const start = performance.now()
+  requireValue(req.version === version && typeof req.id === 'string', 'version_mismatch')
+  const current = recorder()
+  if (req.slot === 'status') return { response: {
+    enabled: enabled(), pid: process.pid, uptime: Math.round(process.uptime()), telemetry: Boolean(current),
+    ready, writer: Boolean(writer),
+    ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
+    projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
+      head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid() })),
+  } }
+  requireValue(enabled() && ['R', 'W', 'T'].includes(req.slot), 'inactive')
+  const key = await resolveScope(req)
+  if (req.slot === 'T') {
+    const silent = { epoch: req.epoch, response: { action: 'silent', recorded: false } }
+    if (!current || current !== recorder()) return silent
+    const { turns, journal } = current
+    requireValue(typeof req.session === 'string' && req.session.length > 0, 'missing_session')
+    const session = opaque(key + '/' + req.session)
+    const row = { slot: 'T', input_text: '', trace_id: req.id, candidates: [], event_features: req.event_features,
+      as_of: new Date().toISOString(), guard: { snapshot: 'event-only', review: 'fixture-cleared', mandatory: [] } }
+    current.timing ??= createModel()
+    const output = await replay(row, { mode: 'shadow', model: current.timing.model('T', 'hybrid', { scope: session }) })
+    if (current !== recorder()) return silent
+    output.trace.source = 'host_event'
+    output.trace.project = req.project
+    output.trace.trigger = trigger(req.event_features, turns.get(session))
+    if (turns.size >= 256) turns.delete(turns.keys().next().value)
+    turns.set(session, req.event_features.turn_idx)
+    journal.enqueue(output, { host: req.event_features.host, emitted: false, session: req.session,
+      turn: req.event_features.turn_idx })
+    return { epoch: req.epoch, response: { action: 'silent', trace_id: req.id, fallback: output.trace.fallback } }
+  }
+  requireValue(typeof req.query === 'string' &&
+    req.query.trim() && !req.query.includes('\0') && req.query.isWellFormed() &&
+    typeof req.host === 'string' && ['codex', 'antigravity', 'claude-code', 'kiro', 'devin',
+      'opencode', 'dsh', 'cli'].includes(req.host), 'invalid_request')
+  const gen = lookup(req, key)
+  const at = req.at || new Date().toISOString()
+  const limit = req.limit ?? 8
+  requireValue(Number.isSafeInteger(limit) && limit > 0 && Math.abs(Date.now() - Date.parse(at)) < 30000,
+    'invalid_request')
+  // Hooks cannot deliver an explicit cross-project review. Keep that on the
+  // original path and preserve the full CLI evidence on supported requests.
+  if (req.host !== 'cli') requireValue(!gen.header.governanceReview.references.length, 'targeted_review')
+  if (req.slot === 'W') {
+    clearTimeout(release)
+    writer ??= createModel()
+  }
+  let output
+  try {
+    output = await decide(gen, req.slot === 'R' ? reader : writer, { ...req, at, limit }, start)
+    requireValue(enabled(), 'inactive')
+  } finally {
+    if (req.slot === 'W') releaseWriter()
+  }
+  const trace = output.trace
+  const diagnostic = { trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
+    inference_ms: trace.model.elapsed_ms, count: trace.model.indexed, model: trace.model.bundle_id }
+  return { epoch: req.epoch, response: output.response, diagnostic, sent(bytes) {
+    if (!current || current !== recorder()) return
+    const { stats, hosts, journal } = current
+    stats.served++
+    hosts[req.host] = (hosts[req.host] ?? 0) + 1
+    stats.last = { ...diagnostic, host: req.host }
+    journal.enqueue(output, { host: req.host, emitted: true, bytes,
+      session: req.session, fingerprint: opaque(req.query) })
+  } }
+}
+
+const server = createServer(socket => {
+  if (count >= 24) return socket.destroy()
+  count++
+  socket.once('close', () => { count-- })
+  socket.on('error', () => socket.destroy())
+  socket.setTimeout(65000, () => socket.destroy())
+  let raw = ''
+  socket.setEncoding('utf8')
+  async function answer(chunk) {
+    raw += chunk
+    if (raw.length > 32 * 1024 * 1024) return socket.destroy()
+    if (!raw.includes('\n')) return
+    socket.off('data', answer)
+    let id
+    try {
+      const body = raw.slice(64, -1)
+      const tag = createHmac('sha256', secret).update(body).digest()
+      const got = Buffer.from(raw.slice(0, 64), 'hex')
+      requireValue(got.length === 32 && timingSafeEqual(got, tag), 'invalid_sender')
+      const req = JSON.parse(body)
+      id = req.id
+      const { sent, ...result } = await handle(req)
+      if (socket.destroyed) return
+      const line = JSON.stringify({ id, version, ok: true, ...result }) + '\n'
+      socket.end(line, () => sent?.(Buffer.byteLength(line)))
+    } catch (error) {
+      const miss = error.message === 'need_projection'
+      if (!miss && telemetry) telemetry.stats.fallback++
+      const code = miss ? 'need_projection' : failure(error)
+      if (!socket.destroyed) socket.end(JSON.stringify({ id, version, error: code }) + '\n')
+    }
+  }
+  socket.on('data', answer)
+})
+
+const st = lstatSync(directory)
+requireValue(st.isDirectory() && st.uid === process.getuid() && (st.mode & 0o077) === 0, 'untrusted_state')
+const previous = lstatSync(socketPath, { throwIfNoEntry: false })
+if (previous) {
+  requireValue(previous.isSocket() && previous.uid === process.getuid(), 'socket_conflict')
+  try {
+    await manual(['emx-status'])
+    throw Error('already running')
+  } catch (error) {
+    if (error.code !== 'ECONNREFUSED') throw error
+    unlinkSync(socketPath)
+  }
+}
+server.listen(socketPath, () => {
+  chmodSync(socketPath, 0o600)
+  const keyFile = join(directory, 'session-key')
+  const temp = keyFile + '.' + process.pid
+  writeFileSync(temp, secret, { flag: 'wx', mode: 0o600 })
+  renameSync(temp, keyFile)
+  if (enabled()) {
+    reader.model('R', 'lora').infer({ slot: 'R', trace_id: 'preload', as_of: new Date().toISOString(),
+      candidates: [], input_text: 'preload' }).then(() => { ready = true }, failure)
+  }
+})
+function close() {
+  reader.close()
+  writer?.close()
+  telemetry?.timing?.close()
+  telemetry?.journal.close()
+  server.close(() => process.exit(0))
+  setTimeout(() => process.exit(0), 1000).unref()
+}
+process.once('SIGINT', close)
+process.once('SIGTERM', close)

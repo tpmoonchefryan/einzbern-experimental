@@ -1,0 +1,287 @@
+"""Line-oriented, local CPU worker. Model files and the helper are checked by the parent."""
+import ctypes
+import hashlib
+import importlib.util
+import json
+import math
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+import numpy as np
+
+spec = importlib.util.spec_from_file_location("emx_cpu", "src/infer_dplus_hybrid_onnx.py")
+cpu = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cpu)
+FROZEN = Path("onnx_exports/frozen_e5_small_doc_encoder")
+NAMES = {"r1": "R__prod_v1_r_lora_B", "r2": "R__prod_v2_r_lora_B_soup3_wise07",
+         "w1": "W__prod_v1_dual_dora_C_kl"}
+TIMING = Path("bundles/T/prod_v1_events_mlp_znorm")
+sessions = {}
+models = {}
+histories = {}
+prepared = {}
+
+
+def gelu_function():
+    library = Path(__file__).with_name("erf.dylib")
+    if not library.exists():
+        return cpu.gelu
+    vector_erf = ctypes.CDLL(str(library)).emx_erf
+    vector_erf.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    vector_erf.restype = None
+
+    def gelu(x):
+        # Preserve the reference division in the original precision, then
+        # evaluate erf in double precision on a separate contiguous array.
+        y = np.array(x / math.sqrt(2.0), dtype=np.float64, order="C", copy=True)
+        vector_erf(y.ctypes.data, y.size)
+        return 0.5 * x * (1.0 + y)
+
+    probe = np.linspace(-10, 10, 257, dtype=np.float32)
+    return gelu if np.array_equal(gelu(probe), cpu.gelu(probe)) else cpu.gelu
+
+
+gelu = gelu_function()
+
+
+def rank_and_abstain(q, docs, obsolete, head):
+    """Adapter ranking and abstention only. The failed relation head is never evaluated."""
+    prod = docs * q
+    cos = np.sum(prod, axis=-1)
+    pairs = np.concatenate([prod, np.abs(q - docs), cos[:, None], obsolete[:, None]], axis=-1)
+    h = gelu(pairs @ head["pair_proj.0.weight"].T + head["pair_proj.0.bias"])
+    delta = (h @ head["pair_proj.3.weight"].T + head["pair_proj.3.bias"]).squeeze(-1) * 0.5
+    scores = (float(head["logit_scale"]) * cos + float(head["obsolete_bias"]) * obsolete
+              + float(head["score_bias"]) + delta)
+    top = np.argsort(-scores)[:3]
+    top_scores = scores[top]
+    top_cos = np.sort(cos)[::-1]
+    valid = scores[obsolete < 0.5]
+    features = np.array([
+        top_scores[0], min(20, max(0, float(top_scores[0]) - float(top_scores[min(len(top)-1, 1)]))),
+        np.mean(top_scores), np.mean(obsolete[top]), np.max(valid) if len(valid) else -1e4,
+        top_cos[0], max(0, float(top_cos[0] - top_cos[min(len(top)-1, 1)])), np.mean(cos)
+    ], dtype=np.float32)
+    hidden = gelu(features @ head["abstain_head.0.weight"].T + head["abstain_head.0.bias"])
+    logit = (hidden @ head["abstain_head.2.weight"].T + head["abstain_head.2.bias"]).squeeze()
+    return scores.astype(np.float64), cpu.sigmoid(float(logit))
+
+
+def session(path):
+    if path not in sessions:
+        sessions[path] = cpu.make_session(path, 4)
+    return sessions[path]
+
+
+def arrays(path):
+    with np.load(path, allow_pickle=False) as data:
+        return dict(data)
+
+
+class DocumentIndex:
+    """Exact dense retrieval over the current request only. Cached rows never grant visibility."""
+
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, timeout=1)
+        self.db.execute("CREATE TABLE IF NOT EXISTS embeddings (id TEXT PRIMARY KEY, vector BLOB, digest BLOB)")
+
+    def matrix(self, model, candidates, scope):
+        # No text, paths or bare user IDs in SQLite. Revision + content invalidate independently.
+        texts = [f"{model.doc_prefix}[status={c['status']}] {c['text']}" for c in candidates]
+        keys = [hashlib.sha256(json.dumps([scope, model.index_id, c["ref"], c["revision"], text],
+                                         ensure_ascii=False).encode()).hexdigest()
+                for c, text in zip(candidates, texts)]
+        result = np.empty((len(keys), 384), dtype=np.float32)
+        missing = []
+        for i, key in enumerate(keys):
+            row = self.db.execute("SELECT vector,digest FROM embeddings WHERE id=?", (key,)).fetchone()
+            if row is None:
+                missing.append(i)
+                continue
+            data, digest = row
+            if len(data) != 1536 or hashlib.sha256(key.encode() + data).digest() != digest:
+                self.db.execute("DELETE FROM embeddings WHERE id=?", (key,))
+                self.db.commit()
+                raise ValueError("damaged_vector")
+            result[i] = np.frombuffer(data, dtype="<f4")
+        # Group similar lengths to avoid padding the entire library to its longest clauses.
+        if len(missing) > 24:
+            missing.sort(key=lambda i: len(texts[i]))
+        for start in range(0, len(missing), 24):
+            batch = missing[start:start + 24]
+            encoded = cpu.encode_onnx(session(model.document), model.tokenizer,
+                                      [texts[i] for i in batch], min(model.length, 320))
+            if not np.isfinite(encoded).all():
+                raise ValueError("invalid_embedding")
+            with self.db:
+                for i, vector in zip(batch, encoded, strict=True):
+                    result[i] = vector
+                    data = vector.astype("<f4").tobytes()
+                    digest = hashlib.sha256(keys[i].encode() + data).digest()
+                    self.db.execute("INSERT OR REPLACE INTO embeddings VALUES (?,?,?)", (keys[i], data, digest))
+        return result, len(missing)
+
+
+class Retriever:
+    def __init__(self, profile, revision):
+        self.profile = profile
+        self.directory = Path("onnx_exports") / NAMES[profile] if profile != "frozen" else FROZEN
+        self.config = {} if profile == "frozen" else json.loads((self.directory / "onnx_bundle_config.json").read_text())
+        template = self.config.get("input_template", {})
+        self.tokenizer = cpu.Tokenizer.from_file(str(self.directory / "tokenizer/tokenizer.json"))
+        self.length = int(template.get("max_length", 512))
+        self.doc_prefix = template.get("doc_prefix", "passage: ")
+        self.query_prefix = template.get("query_prefix", "query: ")
+        self.query = self.directory / ("encoder_hybrid_fp16_int8.onnx" if profile == "r2" else "encoder_emb_fp16.onnx")
+        self.document = self.query if self.config.get("dual_side") else FROZEN / "encoder_emb_fp16.onnx"
+        self.head = arrays(self.directory / "task_heads_numpy.npz") if self.config else None
+        self.index_id = hashlib.sha256(json.dumps([revision, str(self.document), self.doc_prefix,
+            self.length, hashlib.sha256((self.directory / "tokenizer/tokenizer.json").read_bytes()).hexdigest(),
+            "status-320-v1"]).encode()).hexdigest()
+
+    def rank(self, req, index, mode, scope, generation=None, skip=()):
+        encoded = 0
+        if generation:
+            # A generation can be named only on the private parent/worker pipe.
+            key = (self.profile, scope, generation)
+            if "candidates" in req:
+                candidates = req["candidates"]
+                docs, encoded = index.matrix(self, candidates, scope)
+                if self.document != self.query:
+                    sessions.pop(self.document, None)
+                prepared.clear()
+                prepared[key] = (candidates, docs)
+            candidates, docs = prepared[key]
+            if skip:
+                omitted = set(skip)
+                include = [i for i, row in enumerate(candidates) if row["ref"] not in omitted]
+                candidates = [candidates[i] for i in include]
+                docs = docs[include]
+        else:
+            candidates = req["candidates"]
+            if candidates:
+                docs, encoded = index.matrix(self, candidates, scope)
+        if not candidates:
+            if req["trace_id"] == "preload":
+                session(self.query)
+            return dict(ranked=[], abstain=True, index_id=self.index_id, indexed=0, encoded=0)
+        query = cpu.encode_onnx(session(self.query), self.tokenizer,
+                                [self.query_prefix + req["input_text"]], self.length)
+        obsolete = np.array([c["status"] == "obsolete" for c in candidates], dtype=np.float32)
+        abstain = False
+        extra = {}
+        if self.head is not None:
+            score, prob = rank_and_abstain(query, docs, obsolete, self.head)
+            threshold = float(self.config.get("abstain_prob_threshold", 0.5))
+            extra.update(abstain_probability=prob, threshold=threshold)
+            abstain = prob >= threshold
+        else:
+            score = (docs @ query[0]).astype(np.float64)
+        # Pure adapter scoring never executes lexical or symbolic ranking, even for preselection.
+        if mode == "hybrid":
+            score = self.fuse(req, score, obsolete, docs)
+            if self.profile == "r2":
+                abstain = False  # reference hybrid profile uses --disable-abstain
+        if generation:
+            return dict(ranked=[], order=np.argsort(-score).tolist(), scores=np.round(score, 5).tolist(),
+                        abstain=bool(abstain), index_id=self.index_id, indexed=len(docs),
+                        encoded=encoded, **extra)
+        ranked = [{"ref": candidates[i]["ref"], "revision": candidates[i]["revision"],
+                   "score": round(float(score[i]), 5)} for i in np.argsort(-score)]
+        if self.profile == "r2" and mode == "hybrid":
+            tau = self.config["split_conformal_taus"]["0.10"]
+            extra["abstention_disabled"] = True
+            extra["conformal_selected_refs"] = [x["ref"] for x in ranked[:3] if x["score"] >= tau]
+        return dict(ranked=ranked, abstain=bool(abstain), index_id=self.index_id, indexed=len(docs),
+                    encoded=encoded, **extra)
+
+    def fuse(self, req, scores, obsolete, docs):
+        weights = self.config["dplus_fusion_config"]
+        candidates = req["candidates"]
+        text = req["input_text"]
+        cosine = np.zeros(len(candidates))
+        if weights["w_cos"]:
+            # R v1 combines the adapted query with a second, frozen-E5 query.
+            if self.document.parent != FROZEN:
+                raise ValueError("incompatible_document_index")
+            frozen_query = cpu.encode_onnx(session(self.document), self.tokenizer,
+                                           [self.query_prefix + text], self.length)
+            cosine = cpu._z_norm((docs @ frozen_query[0]).astype(np.float64))
+        terms = cpu.extract_symbols(text)
+        symbol = np.zeros(len(candidates))
+        if terms:
+            for i, c in enumerate(candidates):
+                match = cpu.extract_symbols(c["text"])
+                if match:
+                    symbol[i] = len(terms & match) / math.sqrt(len(terms) * len(match))
+        lexical = cpu._z_norm(cpu.lexical_scores_raw(req))
+        wn, wl = weights["w_n"], weights["w_lex"]
+        if abs(cpu._cjk_ratio(text) - np.mean([cpu._cjk_ratio(c["text"]) for c in candidates[:8]])) >= 0.35:
+            wn += wl
+            wl = 0.0
+        return (wn * cpu._z_norm(scores) + weights["w_cos"] * cosine + wl * lexical
+                + weights["w_sym"] * symbol - weights["w_obs"] * obsolete)
+
+
+def timing(req, scope):
+    if "timing" not in models:
+        cfg = json.loads((TIMING / "bundle_config.json").read_text())["online_znorm_config"]
+        models["timing"] = (cfg, arrays(TIMING / "events_mlp_numpy.npz"))
+    cfg, weights = models["timing"]
+    features = req["event_features"]
+    key = (scope, features["host"].lower())
+    if key not in histories and len(histories) >= 128:
+        del histories[next(iter(histories))]
+    n, mean, m2 = histories.get(key, (0, np.zeros(7), np.zeros(7)))
+    x = cpu.extract_t_event_vec(features, mask_host=cfg.get("mask_host_dim", True))
+    n += 1
+    delta = x[:7] - mean
+    mean += delta / n
+    m2 += delta * (x[:7] - mean)
+    histories[key] = (n, mean, m2)
+    wt = n / (n + cfg.get("m_prior", 5.0))
+    prior = np.array(cfg["prior_std_7"])
+    mu = wt * mean + (1 - wt) * np.array(cfg["prior_mean_7"])
+    sd = wt * (np.sqrt(m2 / n) if n > 1 else prior) + (1 - wt) * prior
+    clip = cfg.get("clip", 4)
+    x[:7] = np.clip((x[:7] - mu) / np.maximum(sd, 1e-4), -clip, clip)
+    x[7] = 0
+    hidden = cpu.relu(x @ weights["0.weight"].T + weights["0.bias"])
+    probs = cpu.softmax(hidden @ weights["2.weight"].T + weights["2.bias"])
+    action = cpu.T_INV[int(np.argmax(probs))]
+    return dict(action=action, ranked=[], abstain=action == "silent", event_count=n)
+
+
+def respond(msg, index):
+    start = time.perf_counter()
+    req = msg["request"]
+    profile = msg["profile"]
+    if profile == "timing":
+        result = timing(req, msg["scope"])
+    else:
+        if profile not in models:
+            models[profile] = Retriever(profile, msg["revision"])
+        result = models[profile].rank(req, index, msg["mode"], msg["scope"],
+                                      msg.get("generation"), msg.get("skip", []))
+    reason = "ABSTAIN" if result["abstain"] else "RANKED"
+    if profile == "timing":
+        reason = "EVENT_" + result["action"].upper()
+    return dict(trace_id=req["trace_id"], slot=req["slot"], bundle_id=msg["bundle"],
+                reason_code=reason,
+                elapsed_ms=round((time.perf_counter() - start) * 1000, 3), **result)
+
+
+if __name__ == "__main__":
+    cache = DocumentIndex(sys.argv[1])
+    for line in sys.stdin:
+        request_id = None
+        try:
+            message = json.loads(line)
+            request_id = message["id"]
+            response = respond(message, cache)
+            print(json.dumps({"id": request_id, "result": response}, allow_nan=False), flush=True)
+        except Exception as exc:
+            code = "index_corrupt" if str(exc) == "damaged_vector" else "worker_failure"
+            print(json.dumps({"id": request_id, "error": code}), flush=True)

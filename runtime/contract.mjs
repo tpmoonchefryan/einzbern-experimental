@@ -1,0 +1,84 @@
+export class ReplayError extends Error {}
+
+export function requireValue(condition, code) {
+  if (!condition) throw new ReplayError(code)
+}
+
+const identifier = value => typeof value === 'string' && /^[^\s\p{Cc}]+$/u.test(value)
+const relations = ['supersede', 'coexist_related', 'unrelated']
+const eventKeys = ['host', 'turn_idx', 'turns_since_last_recall', 'prev_tool_error',
+  'error_streak', 'already_shown_count', 'has_recall_output', 'new_min_ids_in_output']
+
+export function parseLines(data) {
+  const lines = data.split(/\r?\n/u).filter(line => line.trim())
+  requireValue(lines.length > 0, 'empty_jsonl')
+  return lines.map(line => {
+    try {
+      return JSON.parse(line)
+    } catch {
+      throw new ReplayError('invalid_jsonl')
+    }
+  })
+}
+
+// Build an allowlist projection. Evaluation labels and engine-only state never cross this boundary.
+export function modelInput(row) {
+  requireValue(identifier(row?.trace_id) && ['R', 'W', 'T'].includes(row.slot), 'invalid_request')
+  const { trace_id, slot, input_text, as_of, candidates } = row
+  requireValue(typeof input_text === 'string' && typeof as_of === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.+-]+Z?$/u.test(as_of) &&
+    Number.isFinite(Date.parse(as_of)) && Array.isArray(candidates), 'invalid_request')
+  const seen = new Set()
+  const clean = candidates.map(candidate => {
+    requireValue(identifier(candidate?.ref) && identifier(candidate.revision) &&
+      typeof candidate.text === 'string' &&
+      ['valid', 'obsolete', 'withdrawn'].includes(candidate.status), 'invalid_candidate')
+    const { ref, revision, text, status } = candidate
+    requireValue(!seen.has(ref), 'ambiguous_ref')
+    seen.add(ref)
+    return { ref, revision, text, status }
+  })
+  const result = { trace_id, slot, input_text, as_of, candidates: clean }
+  if (slot === 'T') {
+    const features = row.event_features
+    requireValue(features && typeof features === 'object' && !Array.isArray(features), 'missing_events')
+    result.event_features = Object.fromEntries(eventKeys.map(key => {
+      const value = features[key]
+      let valid = Number.isSafeInteger(value) && value >= 0
+      if (key === 'host') valid = identifier(value)
+      if (['prev_tool_error', 'has_recall_output'].includes(key)) valid = typeof value === 'boolean'
+      requireValue(valid, 'invalid_event')
+      return [key, value]
+    }))
+  }
+  return result
+}
+
+export function validatePrediction(request, output, expectedBundle) {
+  requireValue(output?.trace_id === request.trace_id && output.slot === request.slot, 'request_mismatch')
+  requireValue(identifier(expectedBundle) && output.bundle_id === expectedBundle, 'bundle_mismatch')
+  const validTiming = Number.isFinite(output.elapsed_ms) && output.elapsed_ms >= 0
+  requireValue(Array.isArray(output.ranked) && typeof output.abstain === 'boolean' &&
+    identifier(output.reason_code) && validTiming, 'invalid_response')
+  const candidates = new Map(request.candidates.map(c => [c.ref, c.revision]))
+  const ranked = new Set()
+  for (const item of output.ranked) {
+    requireValue(candidates.has(item?.ref) && candidates.get(item.ref) === item.revision, 'unknown_ref_or_revision')
+    requireValue(!ranked.has(item.ref), 'duplicate_prediction')
+    requireValue(Number.isFinite(item.score), 'invalid_score')
+    requireValue(!('pred_relation' in item) &&
+      (item.relation_pred === undefined || relations.includes(item.relation_pred)), 'invalid_relation')
+    ranked.add(item.ref)
+  }
+  if (request.slot === 'T') {
+    requireValue(['now', 'later', 'silent'].includes(output.action) &&
+      output.abstain === (output.action === 'silent'), 'invalid_action')
+  } else {
+    requireValue(output.abstain || ranked.size > 0, 'empty_prediction')
+  }
+  const selected = output.conformal_selected_refs
+  if (selected !== undefined) {
+    requireValue(Array.isArray(selected) && selected.every(ref => ranked.has(ref)) &&
+      new Set(selected).size === selected.length, 'invalid_selection')
+  }
+  return output
+}
