@@ -64,6 +64,20 @@ def shared_subject(left, right, side):
         return phrase
 
 
+def fragments(text, side):
+    """Bounded, literal spans. Never translate, complete or store a query."""
+    if not text or len(text) > 160:
+        return []
+    if side:
+        # A Chinese modifier commonly precedes 的. Do not split identifiers.
+        left, marker, right = text.rpartition("的")
+        return [left] if marker and len(left) >= 2 and len(right) >= 2 and HAN.fullmatch(left[0]) else []
+    tokens = list(re.finditer(r"[a-zA-Z]+", text))
+    if not 4 <= len(tokens) <= 32:
+        return []
+    return [text[tokens[round(len(tokens) * i / 4)].start():].strip(" .?!") for i in (1, 2, 3)]
+
+
 class CrossLanguage:
     """Re-encode at most twelve visible candidates as queries for a symmetric comparison."""
 
@@ -71,7 +85,25 @@ class CrossLanguage:
         self.means = None
         self.backgrounds = None
 
-    def evidence(self, text, query, dense, candidates, encode, cache):
+    def phrase_margin(self, focus, phrase, source, base, shared, encode):
+        target = 1 - source
+        a, b = fragments(focus, source), fragments(phrase, target)
+        if not a and not b:
+            return None
+        batch = encode(a + b + ([] if base is not None else [focus]))
+        if base is None:
+            base = unit(batch[-1] - self.means[source])
+        full = float(shared @ base)
+        margin = 0.
+        if a:
+            variants = unit(batch[:len(a)] - self.means[source])
+            margin += full - float(np.max(variants @ shared))
+        if b:
+            variants = unit(batch[len(a):len(a)+len(b)] - self.means[target])
+            margin += full - float(np.max(variants @ base))
+        return round(margin, 6)
+
+    def evidence(self, text, query, dense, candidates, encode, cache, focus=None):
         source = language(text)
         if source is None:
             return []
@@ -123,6 +155,7 @@ class CrossLanguage:
             by_ref = {row["ref"]: i for i, row in enumerate(candidates)}
             pair = tuple(sorted(by_ref[item["ref"]] for item in result[:2]))
             key = ("shared", *pair)
+            phrase = None
             if key not in cache:
                 phrase = shared_subject(*(candidates[i]["text"] for i in pair), target)
                 cache[key] = None if not phrase else unit(encode([phrase])[0] - self.means[target])
@@ -138,4 +171,13 @@ class CrossLanguage:
                     "background_rms": round(float(max(.05, np.sqrt(max(np.mean(forward ** 2),
                                                                         np.mean(comparison ** 2))))), 6),
                 }
+                # This evidence can only veto an otherwise eligible choice.
+                # Reuse the document embedding but never memoize query spans.
+                if (focus and focus in text and len(focus) <= 160 and language(focus) == source
+                        and result[0]["score"] >= .20):
+                    phrase = phrase or shared_subject(*(candidates[i]["text"] for i in pair), target)
+                    margin = self.phrase_margin(focus, phrase, source, centered if focus == text else None,
+                                                shared, encode)
+                    if margin is not None:
+                        result[0]["subject"]["phrase_margin"] = margin
         return result

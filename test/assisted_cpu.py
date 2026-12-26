@@ -102,6 +102,25 @@ class AssistedScores(unittest.TestCase):
         self.assertEqual(seen.count(topic), 1)
         run({})
         self.assertEqual(seen.count(topic), 2)
+        query = "租借的自行车电池更换流程"
+        def focused(focus):
+            return worker.evidence(query, np.array([1., 0.]), np.array([.9, .8, .6]),
+                                   rows, encode, cache, focus)
+        before = set(cache)
+        self.assertEqual(focused(query)[0]["subject"]["phrase_margin"], 2.)
+        self.assertEqual(focused(query)[0]["subject"]["phrase_margin"], 2.)
+        self.assertEqual(seen.count("租借"), 2)
+        self.assertEqual(set(cache), before)
+        self.assertNotIn("租借", repr(cache))
+        self.assertNotIn("batteries", repr(focused(query)))
+        self.assertNotIn("租借", repr(focused(query)))
+        self.assertEqual(focused("另一个主题的安排"), result)
+        worker.means = [np.zeros(2), np.zeros(2)]
+        self.assertEqual(worker.phrase_margin(query, topic, 1, np.array([1., 0.]), np.array([1., 0.]),
+                                            lambda texts: np.array([[1., 0.] for _ in texts])), 0.)
+        self.assertEqual(semantic.fragments("a" * 161, 0), [])
+        self.assertEqual(semantic.fragments("的时间表", 1), [])
+        self.assertEqual(semantic.fragments("one or two", 0), [])
 
     def test_reference_contrast_uses_fixed_anchors_and_current_scope_only(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))

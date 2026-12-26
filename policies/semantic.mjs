@@ -73,8 +73,15 @@ function linkedChoice(evidence, pool, hits, links, slots) {
   return { refs, reason: 'cross_language_corroborated' }
 }
 
+// A fragment that scores as highly as the whole phrase provides no
+// evidence for the qualifier. This veto cannot authorize a new result.
+export function fragmentOnly(evidence) {
+  const margin = evidence?.[0]?.subject?.phrase_margin
+  return margin !== undefined && margin < .01
+}
+
 export function semanticChoice(evidence, pool, links, slots) {
-  if (!evidence?.length || slots <= 0) return
+  if (!evidence?.length || slots <= 0 || fragmentOnly(evidence)) return
   const [first, second] = evidence
   const hits = new Map(evidence.map(item => [item.ref, item]))
   const viable = pool.filter(c => c.status === 'valid' && hits.has(c.ref))

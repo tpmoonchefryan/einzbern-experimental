@@ -272,7 +272,7 @@ class Retriever:
                     return cpu.encode_onnx(session(self.query), self.tokenizer,
                                            [self.query_prefix + t for t in texts], min(self.length, 320))
                 extra["cross_language"] = cross_language.evidence(
-                    req["input_text"], query[0], dense, candidates, encode, semantic_cache)
+                    req["input_text"], query[0], dense, candidates, encode, semantic_cache, req.get("subject"))
             if req["slot"] == "W":
                 extra["matched_refs"] = [lexical_index.rows[i]["ref"] for i in matches]
             extra["unsupported"] = abstain

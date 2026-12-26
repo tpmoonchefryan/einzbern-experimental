@@ -92,7 +92,10 @@ export function validatePrediction(request, output, expectedBundle) {
           (Number.isFinite(item.background_peak) && Math.abs(item.background_peak) <= 1.000001 &&
            Number.isFinite(item.background_rms) && item.background_rms >= .05 && item.background_rms <= 1.000001)) &&
         (item.subject === undefined || (i === 0 && evidence.length >= 3 && evidence.length === candidates.size &&
-          item.subject && Object.keys(item.subject).length === 4 &&
+          item.subject && !Array.isArray(item.subject) &&
+          Object.keys(item.subject).every(k => ['score', 'lead', 'background_peak', 'background_rms', 'phrase_margin'].includes(k)) &&
+          (!Object.hasOwn(item.subject, 'phrase_margin') || (Number.isFinite(item.subject.phrase_margin) &&
+            Math.abs(item.subject.phrase_margin) <= 4.000004)) &&
           Number.isFinite(item.subject.score) && Math.abs(item.subject.score) <= 1.000001 &&
           Number.isFinite(item.subject.lead) && Math.abs(item.subject.lead) <= 2.000002 &&
           Number.isFinite(item.subject.background_peak) && Math.abs(item.subject.background_peak) <= 1.000001 &&

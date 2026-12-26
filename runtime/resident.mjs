@@ -117,6 +117,13 @@ export class Resident {
       const generation = hit ? old.generation : randomUUID()
       const row = { slot, trace_id: traceId, input_text: query, as_of: at }
       const request = hit ? row : modelInput({ ...row, candidates })
+      // Internal only. A fragment must occur verbatim in the actual request.
+      if (execution?.subject !== undefined) {
+        requireValue(slot === 'R' && mode === 'fusion' && typeof execution.subject === 'string' &&
+          execution.subject.length > 0 && execution.subject.length <= 384 &&
+          query.includes(execution.subject), 'invalid_request')
+        request.subject = execution.subject
+      }
       this.#prepared.delete(profile)
       const result = await this.#send({ id: randomUUID(), revision: this.#revision(slot, profile), profile,
         bundle, request, scope, mode, generation, skip })

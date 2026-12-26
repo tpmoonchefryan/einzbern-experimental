@@ -103,14 +103,38 @@ test('a second read reuses one verified generation and cannot override explicit 
   assert.equal(seen.length, 1)
 })
 
-test('shared-subject evidence is restricted to four finite statistics on a complete ranking', () => {
+test('a fragment match vetoes both direct and focused recovery, even with strong support', async () => {
+  const weak = pair({ ...subject, phrase_margin: .009999 })
+  const enough = pair({ ...subject, phrase_margin: .01 })
+  assert(choose(enough))
+  assert(!choose(weak))
+  assert(subjectChoice(enough, enough, pool, graph, 3))
+  assert(!subjectChoice(weak, enough, pool, graph, 3))
+  assert(!subjectChoice(enough, weak, pool, graph, 3))
+  const generation = prepare({ pool, header: { perPromptBytes: 1600, headEventHash: 'fixture' },
+    projectId: 'one', workspaceId: 'one' }, () => true)
+  let count = 0
+  const worker = { readPolicy: 'fusion', async projected(...args) {
+    count++
+    assert.equal(args[8].subject, topic)
+    return { ranked: [], abstain: true, reason_code: 'NO_TERM_SUPPORT', cross_language: weak }
+  } }
+  const out = await decide(generation, worker, { slot: 'R', query, limit: 3 })
+  assert.equal(count, 1)
+  assert.deepEqual(out.result.refs, [])
+})
+
+test('a complete ranking permits only finite subject statistics and an optional bounded phrase margin', () => {
   const request = { slot: 'R', trace_id: 't', candidates: pool }
   const validate = cross_language => validatePrediction(request, {
     ...request, bundle_id: 'b', elapsed_ms: 1, abstain: true, reason_code: 'NO_TERM_SUPPORT',
     ranked: pool.map(r => ({ ref: r.ref, revision: '1', score: 1 })), cross_language,
   }, 'b')
   validate(pair())
+  validate(pair({ ...subject, phrase_margin: -.02 }))
   for (const bad of [pair(null), pair({ ...subject, text: 'no input text' }), pair({ ...subject, score: Infinity }),
+    ...[NaN, Infinity, '0', null, -4.01, 4.01].map(phrase_margin => pair({ ...subject, phrase_margin })),
+    pair({ ...subject, phrase_margin: .1, fragment: 'no input text' }),
     pair({ ...subject, lead: 3 }), pair({ ...subject, background_peak: NaN }), pair({ ...subject, background_rms: 0 }),
     pair().slice(0, 3), pair().map(v => ({ ...v, subject }))]) {
     assert.throws(() => validate(bad), /invalid_semantic_evidence/)

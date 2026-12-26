@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { semanticChoice } from './semantic.mjs'
-import { retrievalSubject, subjectChoice } from './subject.mjs'
+import { fragmentOnly, semanticChoice } from './semantic.mjs'
+import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
 const advicePools = new WeakMap()
@@ -31,10 +31,13 @@ export async function decide(generation, runtime, req, start = performance.now()
   const pool = read ? generation.eligible : forAdvice(generation, kind)
   const id = randomUUID()
   const scope = workspaceId + '/' + projectId
-  const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind,
-    ...(execution ? [execution] : []))
-  const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
   const mode = projectedMode(slot, kind, runtime.readPolicy)
+  const compare = read && mode === 'fusion' && !hard.named.length && !hard.pins.length &&
+    pool.length >= 3 && pool.length <= 12 && query.length <= 384
+  const job = compare ? { ...execution, subject: querySubject(query) ?? query } : execution
+  const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind,
+    ...(job ? [job] : []))
+  const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
   const focusRead = read && (mode === 'fusion' || mode === 'assisted')
   const ranked = n === 0 ? [] : selectedRefs(prediction, { selection: 'ranked', limit: n })
   let { chosen, focus } = focusRead
@@ -64,11 +67,12 @@ export async function decide(generation, runtime, req, start = performance.now()
       prediction.abstain && prediction.reason_code === 'NO_TERM_SUPPORT') {
     const evidence = prediction.cross_language
     let recovery = semanticChoice(evidence, pool, hard.links, n)
-    if (!recovery && !retry) {
+    if (!fragmentOnly(evidence) && !recovery && !retry) {
       const subject = retrievalSubject(query, evidence, pool)
       if (subject && !generation.constraints(subject).named.length) {
         requireValue(generation.valid(), 'snapshot_changed')
-        const next = await runtime.projected('R', scope, pool, subject, at, randomUUID(), [])
+        const next = await runtime.projected('R', scope, pool, subject, at, randomUUID(), [], undefined,
+          compare ? { subject } : undefined)
         if (next.abstain && next.reason_code === 'NO_TERM_SUPPORT')
           recovery = subjectChoice(evidence, next.cross_language, pool, hard.links, n)
         retry = { abstain: next.abstain, elapsed_ms: next.elapsed_ms, mode: 'subject' }
