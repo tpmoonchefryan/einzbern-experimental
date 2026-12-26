@@ -5,11 +5,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { continuation, draftTickets, projectionGate } from './projections.mjs'
 import { admission } from './admission.mjs'
+import { adviceWorkers } from './writers.mjs'
 import { prepare } from '../engine/generation.mjs'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
 import { labPath, labRoot } from '../engine/lab.mjs'
 import { createIndex } from '../policies/availability.mjs'
-import { decide } from '../policies/resident.mjs'
+import { decide, forAdvice } from '../policies/resident.mjs'
 import { replay } from '../policies/replay.mjs'
 import { trigger } from './protocol.mjs'
 import { ReplayError, requireValue, writePolicies } from '../runtime/contract.mjs'
@@ -32,7 +33,7 @@ const createModel = (readPolicy, adviceOnly = false) => new Resident(released.ru
   selected: released.selected, cache: join(directory, 'index.sqlite'), timeoutMs: 1800000 })
 // Startup choice only. Socket requests cannot change the policy or the W/T paths.
 const reader = createModel(process.env.EMX_RECALL_POLICY)
-const writers = new Map()
+const writers = adviceWorkers(() => createModel(undefined, true))
 const projects = new Map()
 const publishing = projectionGate()
 const drafts = draftTickets()
@@ -93,36 +94,12 @@ function lookup(req, key) {
   if (projects.size >= 12 && !projects.has(key)) projects.delete(projects.keys().next().value)
   gen.index = createIndex(gen, (slot, pool, id, kind) => {
     const prime = runtime => runtime.projected(slot, key, pool, 'warm', new Date().toISOString(), id, [], kind)
-    return slot === 'R' ? prime(reader) : withWriter(kind, prime)
+    return slot === 'R' ? prime(reader) : writers.run(kind, prime)
   })
   projects.set(key, gen)
   publishing.published(key, gen.epoch)
   if (telemetry) telemetry.stats.rebuilds++
   return gen
-}
-
-// Minutes and cards use different models. Keep an ordered pipe per model,
-// so a slow minutes queue never holds up independent card requests.
-async function withWriter(kind, fn) {
-  requireValue(kind === 'minutes' || kind === 'card', 'invalid_write_kind')
-  let entry = writers.get(kind)
-  if (!entry) {
-    entry = { runtime: createModel(undefined, true), active: 0 }
-    writers.set(kind, entry)
-  }
-  clearTimeout(entry.timer)
-  entry.active++
-  try {
-    return await fn(entry.runtime)
-  } finally {
-    if (!--entry.active) {
-      entry.timer = setTimeout(() => {
-        writers.delete(kind)
-        entry.runtime.close()
-      }, 45000)
-      entry.timer.unref()
-    }
-  }
 }
 
 async function handle(req, socket) {
@@ -132,7 +109,8 @@ async function handle(req, socket) {
   if (req.slot === 'status') return { response: {
     enabled: enabled(), pid: process.pid, uptime: Math.round(process.uptime()), telemetry: Boolean(current),
     ready, serviceReady: ready, readPolicy: reader.readPolicy, writePolicies,
-    modelVersion: released.selected.version, writer: writers.size > 0,
+    modelVersion: released.selected.version, writer: writers.online('minutes') || writers.online('card'),
+    writerProcesses: writers.status(),
     ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
       head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid(),
@@ -172,8 +150,14 @@ async function handle(req, socket) {
   if (req.slot === 'warm') {
     requireValue(req.host === 'cli', 'invalid_request')
     const gen = lookup(req, key)
-    if (req.start) {
-      for (const kind of ['R', 'minutes', 'card']) gen.index.start(kind).catch(failure)
+    if (req.wait === true) writers.retain()
+    const initial = gen.index.state()
+    for (const kind of ['R', 'minutes', 'card']) {
+      // A disk index can be valid after the process that built it has
+      // exited. Only an explicit wait requests a fresh worker in this case.
+      const refresh = req.wait === true && kind !== 'R' && initial[kind] === 'ready' &&
+        !writers.online(kind) && forAdvice(gen, kind).length > 0
+      if (req.start || refresh) gen.index.start(kind, refresh).catch(failure)
     }
     const indexes = gen.index.state()
     return { epoch: gen.epoch, response: { version: gen.header.version, head: gen.header.headEventHash,
@@ -226,7 +210,7 @@ async function handle(req, socket) {
     requireValue(gen.valid() && pending(), 'snapshot_changed')
   } } : undefined
   const predict = runtime => decide(gen, runtime, { ...req, at, limit }, start, execution)
-  const output = await (req.slot === 'R' ? predict(reader) : withWriter(kind, predict))
+  const output = await (req.slot === 'R' ? predict(reader) : writers.run(kind, predict))
   requireValue(enabled() && gen.valid(), 'snapshot_changed')
   const trace = output.trace
   const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
@@ -320,10 +304,7 @@ server.listen(socketPath, () => {
 })
 function close() {
   reader.close()
-  for (const entry of writers.values()) {
-    clearTimeout(entry.timer)
-    entry.runtime.close()
-  }
+  writers.close()
   telemetry?.timing?.close()
   telemetry?.journal.close()
   server.close(() => process.exit(0))

@@ -259,7 +259,7 @@ async function runManual(args) {
   if (args[0] === 'emx-warm' && (args.length === 1 || args.length === 2 && args[1] === '--wait')) {
     const wait = args[1] === '--wait'
     const result = await warmIndex((start, control) =>
-      requestOnce({ ...options, slot: 'warm', start }, undefined, false, control, start && wait), wait)
+      requestOnce({ ...options, slot: 'warm', start, wait }, undefined, false, control, start && wait), wait)
     return { ...result.response, elapsedMs: result.diagnostic.elapsedMs,
       ...(process.env.EMX_DIAGNOSTIC === '1' ? { diagnostic: result.diagnostic } : {}) }
   }

@@ -55,6 +55,7 @@ export class Resident {
   #adviceOnly
 
   get readPolicy() { return this.#readPolicy }
+  get running() { return Boolean(this.#child && this.#child.exitCode === null && !this.#child.killed) }
 
   constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock, readPolicy = defaultReadPolicy, adviceOnly = false } = {}) {
     requireValue([defaultReadPolicy, 'lora', 'assisted'].includes(readPolicy), 'invalid_read_policy')

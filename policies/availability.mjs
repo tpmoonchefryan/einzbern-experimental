@@ -9,10 +9,10 @@ import { forAdvice } from './resident.mjs'
 export function createIndex(generation, run) {
   const jobs = new Map()
   const state = () => Object.fromEntries(['R', 'minutes', 'card'].map(k => [k, jobs.get(k)?.state ?? 'cold']))
-  function start(key) {
+  function start(key, refresh = false) {
     requireValue(['R', 'minutes', 'card'].includes(key), 'invalid_index')
     const prior = jobs.get(key)
-    if (prior && prior.state !== 'failed') return prior.promise
+    if (prior && prior.state !== 'failed' && !(refresh && prior.state === 'ready')) return prior.promise
     const job = { state: 'building' }
     jobs.set(key, job)
     job.promise = Promise.resolve().then(async () => {
