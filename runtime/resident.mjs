@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { local, runId, verifyFiles } from './antigravity.mjs'
 import { indexRevision, lock } from './model-state.mjs'
 import { verifyTree } from './model-files.mjs'
-import { modelInput, ReplayError, requireValue, validatePrediction } from './contract.mjs'
+import { defaultReadPolicy, projectedMode, modelInput, ReplayError, requireValue, validatePrediction } from './contract.mjs'
 
 const worker = fileURLToPath(new URL('./worker.py', import.meta.url))
 const names = {
@@ -35,7 +35,7 @@ export function dependencies(profile) {
 
 export function chooseProfile(slot, mode, version) {
   if (slot === 'T') return 'timing'
-  if (mode === 'frozen') return 'frozen'
+  if (mode === 'frozen' || mode === 'fusion') return 'frozen'
   if (slot === 'W') return 'w1'
   requireValue(slot === 'R' && [undefined, 'r1', 'r2'].includes(version), 'invalid_profile')
   return version ?? (mode === 'hybrid' ? 'r2' : 'r1')
@@ -53,14 +53,19 @@ export class Resident {
 
   get readPolicy() { return this.#readPolicy }
 
-  constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock, readPolicy = 'lora' } = {}) {
-    requireValue(['lora', 'assisted'].includes(readPolicy), 'invalid_read_policy')
+  constructor(run, { cache = ':memory:', timeoutMs = 60000, python = null, selected = lock, readPolicy = defaultReadPolicy } = {}) {
+    requireValue([defaultReadPolicy, 'lora', 'assisted'].includes(readPolicy), 'invalid_read_policy')
     this.#readPolicy = readPolicy
     this.run = run && resolve(run)
     this.cache = cache
     this.python = python
     this.selected = selected
     this.timeoutMs = timeoutMs
+  }
+
+  #revision(slot, profile) {
+    if (!this.python) return runId
+    return indexRevision(profile === 'frozen' ? 'R' : slot, this.selected)
   }
 
   #bundle(profile, mode) {
@@ -78,7 +83,7 @@ export class Resident {
       infer: request => {
         requireValue(request.slot === slot, 'request_mismatch')
         const clean = modelInput(request)
-        const call = () => this.#send({ id: randomUUID(), request: clean, revision: this.python ? indexRevision(slot, this.selected) : runId, profile,
+        const call = () => this.#send({ id: randomUUID(), request: clean, revision: this.#revision(slot, profile), profile,
           bundle, mode, scope })
         const result = this.#tail.then(call)
         this.#tail = result.catch(() => {})
@@ -89,20 +94,20 @@ export class Resident {
 
   // Private, immutable pool from a verified engine generation. Callers on the
   // public socket cannot submit candidate records, identifiers or a generation.
-  projected(slot, scope, candidates, query, at, traceId, skip = []) {
+  projected(slot, scope, candidates, query, at, traceId, skip = [], kind) {
     requireValue(slot === 'R' || slot === 'W', 'invalid_slot')
-    const mode = slot === 'R' ? this.#readPolicy : 'lora'
+    const mode = projectedMode(slot, kind, this.#readPolicy)
     const profile = chooseProfile(slot, mode)
     const bundle = this.#bundle(profile, mode)
     const call = async () => {
       const old = this.#prepared
-      const hit = old?.candidates === candidates && old.scope === scope && old.slot === slot
+      const hit = old?.candidates === candidates && old.scope === scope && old.slot === slot && old.mode === mode
       const generation = hit ? old.generation : randomUUID()
       const row = { slot, trace_id: traceId, input_text: query, as_of: at }
       const request = hit ? row : modelInput({ ...row, candidates })
-      const result = await this.#send({ id: randomUUID(), revision: this.python ? indexRevision(slot, this.selected) : runId, profile,
+      const result = await this.#send({ id: randomUUID(), revision: this.#revision(slot, profile), profile,
         bundle, request, scope, mode, generation, skip })
-      this.#prepared = { slot, scope, candidates, generation }
+      this.#prepared = { slot, scope, candidates, generation, mode }
       const omit = new Set(skip)
       const pool = skip.length ? candidates.filter(c => !omit.has(c.ref)) : candidates
       if (pool.length) {

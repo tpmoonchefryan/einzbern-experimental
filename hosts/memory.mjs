@@ -10,7 +10,7 @@ import { createIndex } from '../policies/availability.mjs'
 import { decide } from '../policies/resident.mjs'
 import { replay } from '../policies/replay.mjs'
 import { trigger } from './protocol.mjs'
-import { ReplayError, requireValue } from '../runtime/contract.mjs'
+import { ReplayError, requireValue, writePolicies } from '../runtime/contract.mjs'
 import { Resident } from '../runtime/resident.mjs'
 import { installedModels } from '../runtime/model-state.mjs'
 import { Journal, opaque } from '../traces/store.mjs'
@@ -86,8 +86,8 @@ function lookup(req, key) {
   const expires = data.expires ?? Infinity
   const gen = prepare(data, () => projects.get(key)?.epoch === epoch && Date.now() <= expires)
   if (projects.size >= 12 && !projects.has(key)) projects.delete(projects.keys().next().value)
-  gen.index = createIndex(gen, (slot, pool, id) => {
-    const prime = runtime => runtime.projected(slot, key, pool, 'warm', new Date().toISOString(), id)
+  gen.index = createIndex(gen, (slot, pool, id, kind) => {
+    const prime = runtime => runtime.projected(slot, key, pool, 'warm', new Date().toISOString(), id, [], kind)
     return slot === 'R' ? prime(reader) : withWriter(prime)
   })
   projects.set(key, gen)
@@ -122,7 +122,8 @@ async function handle(req) {
   const current = recorder()
   if (req.slot === 'status') return { response: {
     enabled: enabled(), pid: process.pid, uptime: Math.round(process.uptime()), telemetry: Boolean(current),
-    ready, serviceReady: ready, readPolicy: reader.readPolicy, modelVersion: released.selected.version, writer: Boolean(writer),
+    ready, serviceReady: ready, readPolicy: reader.readPolicy, writePolicies,
+    modelVersion: released.selected.version, writer: Boolean(writer),
     ...(current && { ...current.stats, hosts: current.hosts, dropped: current.journal.dropped }),
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
       head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid(),
@@ -255,7 +256,7 @@ server.listen(socketPath, () => {
   writeFileSync(temp, secret, { flag: 'wx', mode: 0o600 })
   renameSync(temp, keyFile)
   if (enabled()) {
-    reader.model('R', 'lora').infer({ slot: 'R', trace_id: 'preload', as_of: new Date().toISOString(),
+    reader.model('R', reader.readPolicy === 'fusion' ? 'frozen' : 'lora').infer({ slot: 'R', trace_id: 'preload', as_of: new Date().toISOString(),
       candidates: [], input_text: 'preload' }).then(() => { ready = true }, failure)
   }
 })

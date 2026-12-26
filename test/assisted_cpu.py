@@ -13,6 +13,22 @@ spec.loader.exec_module(cpu)
 
 
 class AssistedScores(unittest.TestCase):
+    def test_fusion_needs_no_adapter_and_card_matches_are_local(self):
+        lex = cpu.LexicalIndex([{"text": "termA 参考"}, {"text": "other"}, {"text": "参"}])
+        raw, sym, ok = lex.score("termA 参考")
+        self.assertTrue(ok)
+        self.assertEqual(lex.matches("参考", [1, 0, 2]), [0])
+        self.assertEqual(lex.matches("参考 unknown", [1, 0, 2]), [])
+        self.assertEqual(lex.matches("参考 termA", [1, 0, 2]), [0])
+        self.assertEqual(lex.matches("参", [1, 0, 2]), [])
+        scores = np.array([0.8, 0.2, 0.4])
+        self.assertEqual(cpu.fusion_scores(scores, raw, sym).argmax(), 0)
+        np.testing.assert_allclose(cpu.fusion_scores(scores, raw, sym),
+                                   cpu.assisted_scores(scores, np.zeros(3), raw, sym))
+        self.assertEqual(lex.matches("how to", [0, 1]), [])
+        self.assertEqual(lex.matches("参考 termA alpha bravo charlie delta echo foxtrot", [0]), [])
+        self.assertFalse(lex.score("termA 参考", [1, 2])[-1])
+
     def test_index_matches_reference_after_exclusions(self):
         candidates = [{"text": text} for text in (
             "工具 Alpha CLI alpha alpha alpha repo/path", "命令行 --flag 连接", "quiet", "Beta.baz")]

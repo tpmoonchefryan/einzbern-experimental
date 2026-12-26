@@ -10,6 +10,15 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
+# Frequent English function words may still participate in ranking, but cannot
+# establish that the pool contains evidence for a request.
+FUNCTION_WORDS = frozenset("""
+a an the and or but is are was were be been being do does did can could will would
+should may might must have has had to by for of at in on into over out from with as
+that these those this it its how what when where which who why if then than so
+me my we us our you your they them their he she his her about up
+""".split())
+
 T_INV = {0: "now", 1: "later", 2: "silent"}
 
 TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]")
@@ -96,11 +105,15 @@ def reciprocal(scores):
     return 1.0 / (20.0 + midpoints[inverse])
 
 
-def assisted_scores(frozen, learned, lexical, symbols):
+def fusion_scores(frozen, lexical, symbols):
     # Rank scales need not be calibrated to one another. A zero-overlap item gets
     # no lexical vote. Symbol agreement contributes at most half a first-place vote.
     words = np.where(lexical > 0, reciprocal(lexical), 0.0)
-    return reciprocal(frozen) + words + 0.5 * reciprocal(learned) + 0.025 * symbols
+    return reciprocal(frozen) + words + 0.025 * symbols
+
+
+def assisted_scores(frozen, learned, lexical, symbols):
+    return fusion_scores(frozen, lexical, symbols) + 0.5 * reciprocal(learned)
 
 
 class LexicalIndex:
@@ -108,6 +121,7 @@ class LexicalIndex:
 
     def __init__(self, candidates):
         self.size = len(candidates)
+        self.rows = candidates
         terms, symbols = {}, {}
         symbol_sizes = np.zeros(self.size)
         for i, c in enumerate(candidates):
@@ -123,6 +137,15 @@ class LexicalIndex:
         for word, hits in terms.items():
             indices, frequency = zip(*hits)
             self.terms[word] = (np.array(indices, dtype=np.intp), np.array(frequency, dtype=np.int8))
+
+    def matches(self, text, candidates):
+        words = {w for w in tokenize_bilingual(text) if len(w) >= 2} - FUNCTION_WORDS
+        # Require more support from one passage as queries get longer.
+        threshold = 3 if len(words) >= 8 else min(len(words), 2)
+        if not threshold:
+            return []
+        return [i for i in candidates
+                if len(words.intersection(tokenize_bilingual(self.rows[i]["text"]))) >= threshold]
 
     def score(self, text, include=None):
         # IDF and normalization are defined on the surviving optional pool after pins.

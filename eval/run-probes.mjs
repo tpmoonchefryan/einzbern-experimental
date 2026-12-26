@@ -29,7 +29,9 @@ const gen = prepare({ pool: source.candidates, projectId: source.projectId,
   workspaceId: source.scope.split('/')[0],
   header: { perPromptBytes: 1600, headEventHash: source.head } }, () => true)
 const position = new Map(gen.eligible.map((v, i) => [v.ref, i]))
-const engines = Object.fromEntries(['lora', 'assisted'].map(readPolicy => [readPolicy,
+const policies = process.argv.length > 5 ? process.argv.slice(5) : ['lora', 'assisted']
+assert(policies.every(name => ['lora', 'assisted', 'fusion'].includes(name)))
+const engines = Object.fromEntries(policies.map(readPolicy => [readPolicy,
   new Resident(run, { python, readPolicy, cache: join(folder, 'cache.sqlite'), timeoutMs: 240000 })]))
 const invoke = (policy, query) => decide(gen, engines[policy], {
   slot: 'R', query, limit: 8, at: new Date().toISOString(),

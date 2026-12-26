@@ -165,7 +165,7 @@ class Retriever:
                 if self.document != self.query:
                     sessions.pop(self.document, None)
                 prepared.clear()
-                lexical_index = cpu.LexicalIndex(candidates) if mode == "assisted" else None
+                lexical_index = cpu.LexicalIndex(candidates) if mode in ("assisted", "fusion") else None
                 prepared[key] = (candidates, docs, lexical_index)
             candidates, docs, lexical_index = prepared[key]
             if skip:
@@ -193,8 +193,22 @@ class Retriever:
             abstain = prob >= threshold
         else:
             score = (docs @ query[0]).astype(np.float64)
+        order = None
         # Pure adapter scoring never executes lexical or symbolic ranking, even for preselection.
-        if mode == "assisted":
+        if mode == "fusion":
+            if self.profile != "frozen" or lexical_index is None:
+                raise ValueError("unsupported fusion policy")
+            raw, symbols, supported = lexical_index.score(req["input_text"], include)
+            score = cpu.fusion_scores(score, raw, symbols)
+            order = np.argsort(-score, kind="stable")
+            top = order[:3]
+            visible = top if include is None else [include[i] for i in top]
+            matches = lexical_index.matches(req["input_text"], visible) if supported else []
+            abstain = not matches
+            if req["slot"] == "W":
+                extra["matched_refs"] = [lexical_index.rows[i]["ref"] for i in matches]
+            extra["unsupported"] = abstain
+        elif mode == "assisted":
             if self.profile != "r1" or lexical_index is None:
                 raise ValueError("unsupported assisted policy")
             frozen = cpu.encode_onnx(session(self.document), self.tokenizer,
@@ -208,7 +222,9 @@ class Retriever:
             if self.profile == "r2":
                 abstain = False  # reference hybrid profile uses --disable-abstain
         if generation:
-            return dict(ranked=[], order=np.argsort(-score).tolist(), scores=np.round(score, 5).tolist(),
+            if order is None:
+                order = np.argsort(-score)
+            return dict(ranked=[], order=order.tolist(), scores=np.round(score, 5).tolist(),
                         abstain=bool(abstain), index_id=self.index_id, indexed=len(docs),
                         encoded=encoded, **extra)
         ranked = [{"ref": candidates[i]["ref"], "revision": candidates[i]["revision"],

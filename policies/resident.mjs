@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
-import { requireValue } from '../runtime/contract.mjs'
+import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -29,13 +29,18 @@ export async function decide(generation, runtime, req, start = performance.now()
   const pool = read ? generation.eligible : forAdvice(generation, kind)
   const id = randomUUID()
   const scope = workspaceId + '/' + projectId
-  const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins)
+  const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind)
   const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
-  const mode = read ? runtime.readPolicy ?? 'lora' : 'lora'
+  const mode = projectedMode(slot, kind, runtime.readPolicy)
+  const focusRead = read && (mode === 'fusion' || mode === 'assisted')
   const ranked = n === 0 ? [] : selectedRefs(prediction, { selection: 'ranked', limit: n })
-  let { chosen, focus } = mode === 'assisted'
+  let { chosen, focus } = focusRead
     ? assist(pool, query, ranked, ref => prediction.ranked.some(item => item.ref === ref))
     : { chosen: ranked }
+  if (!read && kind === 'card') {
+    const matched = new Set(prediction.matched_refs)
+    chosen = ranked.filter(ref => matched.has(ref))
+  }
   let retry
   if (mode === 'assisted' && n && !hard.named.length && prediction.reason_code === 'ABSTAIN') {
     const match = retryTarget(pool, query)
@@ -54,7 +59,7 @@ export async function decide(generation, runtime, req, start = performance.now()
   let result
   if (read) {
     const packed = deliver(generation.hits, hard, chosen, header.perPromptBytes,
-      mode === 'assisted' ? limit : Infinity)
+      focusRead ? limit : Infinity)
     requireValue(packed.refs.length <= limit, 'mandatory_exceeds_limit')
     const { context, ...rest } = packed
     result = rest

@@ -18,7 +18,7 @@ export function createIndex(generation, run) {
     job.promise = Promise.resolve().then(async () => {
       requireValue(generation.valid(), 'snapshot_changed')
       const pool = key === 'R' ? generation.eligible : forAdvice(generation, key)
-      if (pool.length) await run(key === 'R' ? 'R' : 'W', pool, randomUUID())
+      if (pool.length) await run(key === 'R' ? 'R' : 'W', pool, randomUUID(), key)
       requireValue(generation.valid(), 'snapshot_changed')
       job.state = 'ready'
     }).catch(error => { job.state = 'failed'; throw error })

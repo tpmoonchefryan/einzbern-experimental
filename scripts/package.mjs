@@ -93,7 +93,7 @@ for (const item of [core, '.baselines/einzbern/scripts/policy/knowledge-provenan
 // Only the verified upstream Skill inside the new, private staging tree.
 rmSync(join(dest, 'skill/mana-orchestrate'), { recursive: true })
 const shipped = execFileSync('git', ['ls-files', '-z', '--', 'engine', 'hosts', 'runtime', 'traces',
-  'training', 'policies', 'emx', 'package.json', 'skill', 'scripts/service.mjs', 'scripts/dsh.mjs',
+  'training/samples.mjs', 'policies', 'emx', 'package.json', 'skill', 'scripts/service.mjs', 'scripts/dsh.mjs',
   'scripts/models.mjs', 'scripts/snapshot.mjs', 'scripts/skills.mjs', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.txt',
   'README.md', 'CHANGELOG.md', 'docs', 'distribution/models', 'upstream.json', 'examples/recall.ndjson'],
 { cwd: base, encoding: 'utf8' }).split('\0').filter(Boolean)

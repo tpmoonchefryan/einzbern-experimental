@@ -2,7 +2,9 @@
 
 ## 6.0.0-experimental.3 (development)
 
-- Add an opt-in resident R policy combining frozen, adapted and lexical retrieval with a second lookup over eligible titles. Keep the previous policy by default.
+- Default resident R to frozen E5 with lexical, symbol and eligible title matching. Retain the earlier learned policies as explicit comparisons.
+- Keep W minutes on the advisory dual encoder. Rank cards separately with frozen embeddings and per-card lexical support. Report both policies. T remains opt-in shadow only.
+- Add isolated training and measurement tools with separate train, development, blind inputs and local answer keys. Exclude research scripts from the installation archive.
 - Prioritize required decision successors under the result count limit. Preserve validation, abstention, byte limits and optional telemetry.
 - Exercise a synthetic unattended handoff separately from reliability trials. Add paired CPU ablations and an isolated installed-model check.
 

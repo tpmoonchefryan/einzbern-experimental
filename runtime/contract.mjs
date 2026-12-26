@@ -4,6 +4,14 @@ export function requireValue(condition, code) {
   if (!condition) throw new ReplayError(code)
 }
 
+export const defaultReadPolicy = 'fusion'
+export const writePolicies = Object.freeze({ minutes: 'lora', card: 'fusion' })
+export function projectedMode(slot, kind, readPolicy = defaultReadPolicy) {
+  if (slot === 'R') return readPolicy
+  requireValue(slot === 'W' && Object.hasOwn(writePolicies, kind), 'invalid_write_kind')
+  return writePolicies[kind]
+}
+
 const identifier = value => typeof value === 'string' && /^[^\s\p{Cc}]+$/u.test(value)
 const relations = ['supersede', 'coexist_related', 'unrelated']
 const eventKeys = ['host', 'turn_idx', 'turns_since_last_recall', 'prev_tool_error',

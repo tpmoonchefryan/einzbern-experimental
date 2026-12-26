@@ -12,8 +12,8 @@ import { handoff, simulate, verifyHandoff } from './colab-case.mjs'
 import { CHANNEL_VERSION as version } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 process.umask(0o077)
-const [archive, sha, models, policy = 'lora'] = process.argv.slice(2)
-assert(['lora', 'assisted'].includes(policy))
+const [archive, sha, models, policy = 'fusion'] = process.argv.slice(2)
+assert(['fusion', 'lora', 'assisted'].includes(policy))
 assert(archive?.endsWith('.community.tar.gz') && /^[a-f0-9]{64}$/u.test(sha) && models)
 const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
 const home = realpathSync(scratch.path)
@@ -25,7 +25,7 @@ const cli = join(device, 'engine/einzbern.mjs')
 const rt = join(device, 'engine', version, 'emx')
 const uv = (...args) => execFileSync('uv', args, { encoding: 'utf8' }).trim()
 const env = { PATH: process.env.PATH, HOME: home, EINZBERN_HOME: device, TMPDIR: home,
-  EMX_LAB_HOME: home, EMX_DIAGNOSTIC: '1', EMX_RECALL_POLICY: policy, UV_CACHE_DIR: uv('cache','dir'), UV_PYTHON_INSTALL_DIR: uv('python','dir') }
+  EMX_LAB_HOME: home, EMX_DIAGNOSTIC: '1', EMX_RECALL_POLICY: process.argv[5], UV_CACHE_DIR: uv('cache','dir'), UV_PYTHON_INSTALL_DIR: uv('python','dir') }
 function call(args, extra = {}, entry = cli, input) {
   const p = spawnSync(process.execPath, [entry, ...args], {
     env: { ...env, ...extra }, cwd, timeout: 180000, encoding: 'utf8', input,
@@ -82,7 +82,7 @@ try {
     assert(!existsSync(join(app,'memory.sock')))
   }
   let card
-  if (policy === 'assisted') {
+  if (policy !== 'lora') {
     e('knowledge-init', '--workspace', library, '--acknowledge-disposable', 'true')
     const created = e('knowledge-create', ...flags, '--at', now(), '--scope', 'project',
       '--external-key', 'LAB-TRANSFER-AUTH', '--role-scopes', '-', '--category', 'workflow',
@@ -110,7 +110,17 @@ try {
   if (card) {
     const r = call(['recall', ...flags, '--at', now(), '--view', 'candidates', '--query', handoff.query])
     assert.equal(r.diagnostic.route, 'model')
-    assert.equal(r.diagnostic.policy, 'assisted')
+    assert.equal(r.diagnostic.policy, policy)
+    assert.deepEqual(status.writePolicies, { minutes: 'lora', card: 'fusion' })
+    const draft = text => call(['emx-advise','card'], {},cli,text).value
+    const related = draft('Colab CLI transfer')
+    assert.equal(related.diagnostic.policy, 'fusion')
+    assert.deepEqual(related.response.suggestions, [card])
+    assert.deepEqual(draft('xyznomatch78240').response.suggestions, [])
+    if (policy === 'fusion') {
+      const unrelated = call(['recall', ...flags, '--at', now(), '--view', 'candidates', '--query', 'xyznomatch78240'])
+      assert.deepEqual(unrelated.value.context, [])
+    }
     const line = r.value.context.find(s => s.endsWith(card))
     assert(line && !line.includes('--auth'), JSON.stringify({ card, diagnostic: r.diagnostic, context: r.value.context }))
     const evidence = e('recall-read', '--workspace', library, '--at', now(), '--full', 'true', '--refs', card)

@@ -5,7 +5,7 @@ import { prepare } from '../engine/generation.mjs'
 import { candidateHits, deliver } from '../engine/delivery.mjs'
 import { assist, focusedLookup } from '../policies/focus.mjs'
 import { decide } from '../policies/resident.mjs'
-import { Resident } from '../runtime/resident.mjs'
+import { chooseProfile, Resident } from '../runtime/resident.mjs'
 import { diagnose } from '../traces/diagnose.mjs'
 import { handoff, simulate, verifyHandoff } from '../eval/colab-case.mjs'
 
@@ -72,7 +72,7 @@ test('exact titles may prioritize one available record, never overrule a pin or 
   const pinned = await decide(gen, runtime('assisted'), { ...single, query: 'LAW. ' + handoff.query })
   assert.deepEqual(pinned.result.refs, [fillers[0].ref])
   const w = await decide(gen, runtime('assisted'), { ...request, slot: 'W', kind: 'card' })
-  assert.equal(w.trace.applied_mode, 'lora')
+  assert.equal(w.trace.applied_mode, 'fusion')
   assert(!w.response.suggestions.includes(auth.ref))
   let checks = 0
   await assert.rejects(decide(generation(pool, () => ++checks === 1), runtime('assisted'), request), /snapshot_changed/)
@@ -94,7 +94,7 @@ test('linked successors take priority when the last optional result exceeds the 
 })
 
 test('policy is a local worker choice, independent of untrusted request fields', async () => {
-  assert.equal(new Resident(null).readPolicy, 'lora')
+  assert.equal(new Resident(null).readPolicy, 'fusion')
   assert.throws(() => new Resident(null, { readPolicy: 'other' }), /invalid_read_policy/)
   const old = await decide(generation(), runtime('lora'), { ...request, readPolicy: 'assisted' })
   assert.equal(old.trace.applied_mode, 'lora')
@@ -132,4 +132,25 @@ test('no retry for a direct tool query, an explicit reference, or invalidated sc
     return runtime('assisted', true).projected(...args)
   } }
   await assert.rejects(decide(generation(pool, () => valid), stale, request), /snapshot_changed/)
+})
+
+test('default fusion uses no R adapter, matches the handoff and only offers supported cards', async () => {
+  const read = new Resident(null).readPolicy
+  assert.equal(chooseProfile('R', read), 'frozen')
+  assert.equal(chooseProfile('W', 'fusion'), 'frozen')
+  assert.equal(chooseProfile('W', 'lora'), 'w1')
+  const result = await decide(generation(), runtime(read), { ...request, readPolicy: 'lora' })
+  assert.equal(result.trace.applied_mode, 'fusion')
+  assert(result.result.refs.includes(auth.ref))
+  const silent = await decide(generation(), runtime(read, true), request)
+  assert.deepEqual(silent.result.refs, [])
+  assert.equal(silent.trace.model.retry, undefined)
+  const engine = runtime(read)
+  const predict = engine.projected
+  engine.projected = async (...args) => {
+    assert.equal(args.at(-1), 'card')
+    return { ...await predict(...args), matched_refs: [fillers[1].ref, 'unverified'] }
+  }
+  const w = await decide(generation(), engine, { ...request, slot: 'W', kind: 'card' })
+  assert.deepEqual(w.response.suggestions, [fillers[1].ref])
 })
