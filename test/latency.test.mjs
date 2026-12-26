@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { admission } from '../hosts/admission.mjs'
-import { projectionGate } from '../hosts/projections.mjs'
+import { draftTickets, projectionGate } from '../hosts/projections.mjs'
 import { recover } from '../hosts/recovery.mjs'
 import { forAdvice } from '../policies/resident.mjs'
 import { Resident } from '../runtime/resident.mjs'
@@ -112,6 +112,55 @@ test('lost publication rebinds W within its existing budget and hides input text
       assert(Object.values(diagnostic.timings).every(ms => Number.isFinite(ms) && ms >= 0))
     }
   }
+})
+
+test('a changed proof can cancel earlier W work only once in the matching generation', () => {
+  const tickets = draftTickets()
+  const older = { epoch:'old' }, peer = { epoch:'old' }, fresh = { epoch:'fresh' }
+  const a = tickets.open(older), b = tickets.open(older)
+  const c = tickets.open(peer), d = tickets.open(fresh)
+  tickets.cancel(undefined, 'old','fresh')
+  tickets.cancel(older, 'other','fresh')
+  tickets.cancel(older, 'old','old')
+  assert(a() && b() && c() && d())
+  tickets.cancel(older, 'old','fresh')
+  assert(!a() && !b() && c() && d())
+  const later = tickets.open(older)
+  tickets.cancel(older, 'old','fresh')
+  tickets.cancel(fresh, 'old','fresh')
+  assert(!a() && !b() && c() && d() && later())
+})
+
+test('only fresh, same-scope W inventories can extend a snapshot race', async () => {
+  const binding = { libraryId:'lib', libraryPath:'/lib', entry:{ projectId:'p', projectPath:'/work' } }
+  const race = (slot, { epoch = n => n, success, changed, fail, timeout } = {}) => {
+    let tick = 0, n = 0
+    return recover(slot, ctrl => {
+      const key = epoch(++n)?.toString(16).padStart(64, '0')
+      ctrl.checkScope(binding, {user: changed === n ? '/other' : '/personal', key})
+      if (success === n) return {diagnostic:{route:'model'}}
+      if (timeout === n) tick = 60000
+      const error = Error(n >= 4 && fail || 'snapshot_changed')
+      // The bridge and recovery policy may inspect the same error. Checking
+      // retryability must not spend a second attempt or consume progress.
+      assert.equal(ctrl.retryable(error), ctrl.retryable(error))
+      throw error
+    }, { pause(ms) { assert(ms >= 25 && ms < 400); tick += ms }, now: () => tick })
+  }
+  const { diagnostic } = await race('W',{ success: 16 })
+  assert.equal(diagnostic.attempts, 16)
+  assert.equal(diagnostic.retries.length, 15)
+  assert(!JSON.stringify(diagnostic).match(/personal|[a-f0-9]{64}/u))
+  const stopped = (count, reason='snapshot_changed') =>
+    e => e.message === reason && e.diagnostic.attempts === count && e.diagnostic.retries.length === count - 1
+  await assert.rejects(race('W'), stopped(16))
+  for (const epoch of [() => 0, n => n % 2, () => undefined, () => 'x', n => n === 4 ? 1 : n])
+    await assert.rejects(race('W',{ epoch }), stopped(4))
+  for (const fail of ['unsafe_source','inactive','EPIPE','projection_lost','invalid_advice'])
+    await assert.rejects(race('W',{ fail }), stopped(4,fail))
+  await assert.rejects(race('W',{ changed: 5 }), stopped(5,'scope_mismatch'))
+  await assert.rejects(race('W',{ timeout: 6 }), stopped(6,'service_deadline'))
+  for (const slot of ['R','warm']) await assert.rejects(race(slot), stopped(4))
 })
 
 test('writer checks expiration and disconnects at dequeue, without dispatching to Python', async () => {

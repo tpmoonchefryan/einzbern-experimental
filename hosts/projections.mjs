@@ -1,4 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
+// A client that failed its final filesystem check may notify queued W
+// requests on the next fresh proof. Only earlier tickets in that exact
+// generation are cancelled. No hint can authorize or evict a projection.
+export function draftTickets() {
+  const cancelled = new WeakSet()
+  return {
+    open(gen) {
+      // Duplicate notices cannot cancel later arrivals again. All jobs still
+      // check the active generation, the connection and the final proof.
+      if (cancelled.has(gen)) return () => true
+      return () => !cancelled.has(gen)
+    },
+    cancel(gen, stale, fresh) {
+      if (gen && stale === gen.epoch && fresh !== stale) cancelled.add(gen)
+    },
+  }
+}
+
 // Coordinate cache misses. There is no data in this table, only a wakeup per
 // exact registry scope and snapshot. A wakeup never authorizes a response.
 export function projectionGate({ timeout = 8000, capacity = 48 } = {}) {

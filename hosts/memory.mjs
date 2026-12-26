@@ -3,7 +3,7 @@ import { createServer } from 'node:net'
 import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { projectionGate } from './projections.mjs'
+import { draftTickets, projectionGate } from './projections.mjs'
 import { admission } from './admission.mjs'
 import { prepare } from '../engine/generation.mjs'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
@@ -35,6 +35,7 @@ const reader = createModel(process.env.EMX_RECALL_POLICY)
 const writers = new Map()
 const projects = new Map()
 const publishing = projectionGate()
+const drafts = draftTickets()
 const secret = randomBytes(32)
 let telemetry
 let ready = false
@@ -181,6 +182,7 @@ async function handle(req, socket) {
   let sharedProjection = false
   if (req.slot === 'W' && !req.projection) {
     const current = projects.get(key)
+    if (req.stale) drafts.cancel(current, req.stale, req.epoch)
     if (!current || current.epoch !== req.epoch || !current.valid()) {
       const other = publishing.wait(key, req.epoch, req.id)
       if (other) {
@@ -203,9 +205,10 @@ async function handle(req, socket) {
   if (req.host !== 'cli') requireValue(!gen.header.governanceReview.references.length, 'targeted_review')
   const kind = req.slot === 'R' ? 'R' : req.kind
   const timing = req.slot === 'W' && req.profile === true ? { sharedProjection } : undefined
+  const pending = req.slot === 'W' && drafts.open(gen)
   const waiting = timing && performance.now()
   const primed = await gen.index.wait(kind, req.slot === 'R' ? 500 : 3000)
-  requireValue(gen.valid() && enabled(), 'snapshot_changed')
+  requireValue(gen.valid() && enabled() && (!pending || pending()), 'snapshot_changed')
   if (!primed && req.slot === 'W') {
     return { epoch: gen.epoch, response: { suggestions: [], fallback: 'index_building',
       headEventHash: gen.header.headEventHash, governanceReview: gen.header.governanceReview },
@@ -216,7 +219,7 @@ async function handle(req, socket) {
   const execution = req.slot === 'W' ? { timing, check() {
     requireValue(enabled(), 'inactive')
     requireValue(!socket.destroyed, 'service_closed')
-    requireValue(gen.valid(), 'snapshot_changed')
+    requireValue(gen.valid() && pending(), 'snapshot_changed')
   } } : undefined
   const predict = runtime => decide(gen, runtime, { ...req, at, limit }, start, execution)
   const output = await (req.slot === 'R' ? predict(reader) : withWriter(kind, predict))

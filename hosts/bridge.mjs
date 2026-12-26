@@ -66,7 +66,14 @@ async function send(request, timeout = 900) {
 // Each invocation proves both project binding and source identity independently.
 // On a cache miss publish the validated projection once over the private pipe.
 export async function hosted(request, resolveCurrent, allowPins = false) {
-  if (request.slot === 'W') return advise(options => requestOnce(request, resolveCurrent, false, options))
+  if (request.slot === 'W') {
+    let previous
+    return advise(options => {
+      const stale = previous
+      previous = undefined
+      return requestOnce(request, resolveCurrent, false, { ...options, stale, raced(epoch) { previous = epoch } })
+    })
+  }
   if (request.slot === 'R') return recover('R', control => requestOnce(request, resolveCurrent, allowPins, control))
   return requestOnce(request, resolveCurrent, allowPins)
 }
@@ -81,6 +88,7 @@ async function requestOnce(request, resolveCurrent, allowPins, control) {
   control?.checkScope(binding, proof)
   const { cwd, workspace, ...fields } = request
   const meta = { ...fields, project: binding.entry.projectId, workspaceId: binding.libraryId, epoch: proof.key }
+  if (request.slot === 'W' && control.stale && control.stale !== proof.key) meta.stale = control.stale
   if (!consent(directory)) delete meta.session
   if (request.slot === 'W' && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
   // T starts a separate CPU worker only after opt-in. Keep the interactive
@@ -135,7 +143,12 @@ async function requestOnce(request, resolveCurrent, allowPins, control) {
   }
   control?.mark('verify')
   if (reply.epoch !== proof.key) throw Error('snapshot_changed')
-  await confirmScope(request, resolveCurrent, binding, proof, device)
+  try {
+    await confirmScope(request, resolveCurrent, binding, proof, device)
+  } catch (error) {
+    if (error.message === 'snapshot_changed') control?.raced?.(proof.key)
+    throw error
+  }
   return reply
 }
 

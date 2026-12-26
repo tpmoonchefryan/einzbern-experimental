@@ -11,6 +11,7 @@ const reasons = new Set([...transient, 'inactive', 'scope_mismatch', 'unsafe_sou
   'mandatory_over_budget', 'mandatory_exceeds_limit', 'unresolved_successor', 'outside_linux_lab', 'EACCES', 'ENOENT', 'ECONNREFUSED', 'EMFILE', 'EAGAIN'])
 const stages = new Set(['binding', 'inventory', 'request', 'projection', 'publish', 'verify', 'poll', 'backoff'])
 const delays = [25, 75, 200]
+const maxDraftAttempts = 16
 
 export function safeReason(error) {
   const reason = error?.code ?? error?.message
@@ -24,6 +25,10 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
   if (!Number.isFinite(budget)) throw Error('invalid_request')
   const started = now()
   const retries = [], retryDetails = []
+  // These keys come from the client's own inventory, never from a socket
+  // response. A succession of distinct snapshots is evidence of progress,
+  // not permission to skip a new inventory or the final proof.
+  const observed = new Set()
   let original, stage, attempts = 0
   const remaining = () => {
     const left = Math.floor(started + budget - now())
@@ -57,14 +62,26 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
       remaining()
       attempts++
       mark('binding')
-      let checked = false
+      let checked = false, advanced = false
       const entered = now()
-      const retryable = error => attempts <= delays.length && (transient.has(safeReason(error)) ||
-        (slot === 'W' && safeReason(error) === 'projection_lost'))
+      const retryable = error => {
+        const why = safeReason(error)
+        if (attempts <= delays.length)
+          return transient.has(why) || (slot === 'W' && why === 'projection_lost')
+        return slot === 'W' && attempts < maxDraftAttempts && advanced && why === 'snapshot_changed'
+      }
       let reason
       try {
         const reply = await run({ remaining, mark, retryable,
-          checkScope(binding, proof) { checkScope(binding, proof); checked = true } })
+          checkScope(binding, proof) {
+            checkScope(binding, proof)
+            checked = true
+            if (slot !== 'W') return
+            const key = proof.key
+            const valid = typeof key === 'string' && /^[a-f0-9]{64}$/u.test(key)
+            advanced = valid && observed.size > 0 && !observed.has(key)
+            if (valid) observed.add(key)
+          } })
         remaining()
         if (!checked) throw Error('scope_mismatch')
         if (slot !== 'W' || reply.diagnostic.route !== 'deferred' || attempts > delays.length)
@@ -74,7 +91,10 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
         if (!retryable(error)) throw error
         reason = safeReason(error)
       }
-      const delay = delays[attempts - 1]
+      // Avoid repeatedly sleeping 200–399 ms behind verified new heads.
+      // Keep the original schedule for a lost service or a stalled index.
+      const moving = attempts >= 3 && advanced && reason === 'snapshot_changed'
+      const delay = moving ? 70 : delays[Math.min(attempts, delays.length) - 1]
       const waitMs = Math.min(remaining(), delay + randomInt(delay))
       retries.push(reason)
       retryDetails.push({ stage, reason, elapsedMs: Math.round(now() - entered), waitMs })
