@@ -1,0 +1,32 @@
+归还租赁单车时的停车范围	Allowed parking area for rental bike returns	骑完共享自行车可以停在哪里	Where am I allowed to leave a hired bicycle at the end of the ride	检查停车点地面标线	Check the painted margins at drop-off points
+租赁单车换电后的里程校准	Distance calibration after replacing a rental bike battery	共享电单车装上新电池以后如何校准续航	How should the range display on a hired bicycle be reset when the battery is swapped	换电站记录提交流程	Submit the service logs for the battery station
+茶叶仓库的湿度记录频率	Frequency of humidity readings in the tea warehouse	茶库多长时间抄一次湿度表	How often do staff log moisture levels while storing tea leaves	阴雨天仓库巡检表	Walk through the storehouse on rainy days
+茶叶仓库的批号标签位置	Placement of batch labels in the tea warehouse	那批茶入库时编号要贴在箱子的哪里	Where should the lot number go on boxes of tea in storage	拣货时核对箱号	Verify carton numbers before picking
+城市地铁失物领取证件	Identity documents for claiming lost property on the subway	在地铁站取回遗失的背包要带什么证明	What proof is needed to get a missing bag back from the metro	车站服务台值班表	Find the person on duty at the station desk
+城市地铁大件行李尺寸限制	Size limit for bulky luggage on the subway	进地铁的旅行箱最大能有多大	How big can a suitcase be if I take it on the metro	站口行李尺的摆放位置	Place the bag gauge near the station entrance
+数据库备份的异地保留期限	Offsite retention period for database backups	存到另一座机房的数据副本应保存几个月	When do our copies of the database in the remote facility expire	清点归档介质的数量	Count the media in the archive
+数据库备份的恢复抽查比例	Share of database backups sampled for restoration	备份完成后要随机挑多少份做还原演练	What fraction of the saved database copies should we try to restore	记录恢复演练的错误码	Note error codes from the recovery drill
+新员工门卡激活时点	Activation time for new employee access cards	新人报到后什么时候可以刷卡开门	When can a recent hire start using a badge to open the office door	入职当天核对部门代号	Verify department codes during onboarding
+离职员工门卡回收地点	Access card collection point for departing employees	同事最后一天上班应到哪儿交还门禁卡	Where do former staff hand in their badges on their last working day	清查未收回的通行证	Check for outstanding passes
+文档搜索结果中的过时版本过滤	Filtering obsolete revisions from document search results	检索资料时怎样避免旧版说明排到前面	How do we keep outdated instructions from showing up in the search list	整理文档版本关系表	Catalog the revision history
+文档搜索结果中的引文长度	Citation length in document search results	搜到的每个条目最多可以显示多少原句	How much text from each matching document can the search page quote	核对摘要截断符号	Check the ellipsis after a shortened snippet
+图书馆自习座位的迟到宽限时间	Grace period for late arrivals at reserved library desks	图书馆约好的座位迟到几分钟会被取消	How late can a reader arrive before losing a booked study seat	开馆前开启签到设备	Turn on the check-in terminals before opening
+图书馆自习座位的临时离席时限	Time allowed away from a library study desk	在阅览室中途出去吃饭座位能留多久	How long will my place be kept while I take a lunch break from studying	巡查无人看管的书包	Patrol the reading room for unattended bags
+快递冷藏箱的清洗间隔	Cleaning interval for chilled delivery boxes	生鲜配送的保温箱多久洗一次	How often are insulated cases used by grocery couriers washed	清洁剂领用登记	Register the cleaning supplies
+快递冷藏箱的温度报警上限	High temperature alarm threshold for chilled delivery boxes	运送冷藏食品时箱内超过几度要警报	At what temperature should a refrigerated parcel trigger a warning	复核箱盖上的传感器编号	Check the sensor number on the lid
+报表导出的日期表示格式	Date notation in exported reports	下载月报后日期应该按什么顺序显示	Which order should the day month and year follow in a downloaded report	报表字段顺序核对	Double check the column order in the report
+报表导出的金额舍入规则	Rounding monetary amounts in exported reports	导出财务明细时小数点后的金额怎样取舍	How should fractions of a cent be rounded on a downloaded statement	复核小计和总计	Compare subtotals with the grand total
+社区合唱团排练室钥匙保管人	Custodian of the community choir rehearsal room key	唱诗班练完歌以后房间钥匙交给谁	Who keeps the key when the neighborhood singers have finished practicing	演出前清点门钥匙	Count the keys before the concert
+社区合唱团排练室钢琴调音日期	Piano tuning dates for the community choir rehearsal room	合唱队平常练声用的钢琴安排哪天调音	When is the piano in the singers' practice space due to be tuned	联系乐器维护人员	Contact the instrument technician
+夜间构建失败时的通知对象	Notification recipients when the nightly build fails	半夜编译没有通过应该叫醒谁	Who should be alerted if the overnight compilation breaks	轮值工程师联络表	Look up the duty engineers
+夜间构建失败后的重试次数	Retry count after a failed nightly build	自动编译晚上出错最多允许重新跑几遍	How many reruns of an unsuccessful overnight build are allowed	汇总构建队列占用时长	Summarize time spent in the build queue
+花卉温室遮阳帘展开时间	Opening times for shade screens in a flower greenhouse	种花的大棚阳光太强时几点开始拉遮阳网	At what hour do we cover greenhouse flowers to shield them from the sun	花棚光照巡查记录	Inspect the light sensors near the flowers
+花卉温室滴灌管道冲洗次序	Flushing order for drip irrigation lines in a flower greenhouse	清理花棚里的浇水管要从哪一排先开始	Which row of watering tubes should be rinsed first in the glasshouse	滴头堵塞位置登记	Mark the positions of blocked drippers
+软件更新包的分批推送顺序	Staged rollout order for software updates	新版本上线先发给哪一批使用者	Which group of users should get the new release first	核对首批测试用户名单	Confirm the list of pilot users
+软件更新包的本地存放上限	Local storage limit for software update packages	客户端下载的升级文件最多能占多少磁盘	How much disk space may an application use for downloaded upgrades	检查安装目录剩余空间	Check free space in the install folder
+会议纪要中未结事项的跟进责任人	Person responsible for following up unresolved items in meeting minutes	散会后没定下来的事情由谁继续追踪	Who follows up the open questions recorded by the meeting secretary	更新待办事项的负责人名单	Update the owners of the action items
+会议纪要中被替代决定的显示方式	Display of superseded decisions in meeting minutes	以前定的办法作废以后在纪要里怎么标明	How should meeting records show that a resolution has been replaced	复核前后两次表决的对应关系	Check which votes correspond to earlier ones
+档案室纸质地图的平放要求	Flat storage requirements for paper maps in the archive	老地图在库房里能不能卷起来保存	Can we roll up the old paper charts when we put them in storage	登记地图抽屉的位置	Record where the map drawers are
+档案室纸质地图的扫描分辨率	Scanning resolution for paper maps in the archive	老地图数字化时每英寸需要多少个像素	What pixel density should we use to digitize the old printed maps	校准图像采集设备	Calibrate the imaging equipment
+志愿者活动取消后的交通费报销	Travel reimbursement after a volunteer event is cancelled	义工活动临时叫停已经买好的车票能否报销	Do volunteers get their train fares back if the event is called off	核对交通票据抬头	Verify the name on the travel receipts
+志愿者活动取消后的替补班次安排	Replacement shifts after a volunteer event is cancelled	原定公益活动取消后如何给志愿者重新排班	How are helpers assigned to another shift when an event falls through	查看下周服务岗位空缺	Review vacancies in next week's service roster
