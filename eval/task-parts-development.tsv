@@ -1,0 +1,65 @@
+field	zh	en	zhAlias	enAlias
+object	演出后台通行证	backstage access passes	后台出入证	passes for the stage area
+object	剧场前厅通行证	theatre lobby access passes	前厅出入证	passes for the entrance hall
+object	演出包厢通行证	theatre box access passes	包厢出入证	passes for the private boxes
+object	剧场车库通行证	theatre garage access passes	车库出入证	passes for the theatre garage
+action	续期	renewal of	延长有效期	extending the validity of
+action	补办	replacement of	重新发放	reissuing
+action	注销	cancellation of	作废	invalidating
+action	资格审查	eligibility review for	审核申领资格	checking eligibility for
+object	海洋馆玻璃水箱	aquarium glass tanks	水族馆透明玻璃缸	glass fish tanks
+object	海洋馆过滤水箱	aquarium filtration tanks	水族馆过滤缸	filter tanks for the aquarium
+object	海洋馆保温水箱	aquarium insulated tanks	水族馆恒温缸	insulated fish tanks
+object	海洋馆隔离水箱	aquarium quarantine tanks	水族馆隔离缸	isolation tanks for the aquarium
+action	清洗	cleaning of	清洁	scrubbing
+action	检漏	leak testing of	检测渗漏	checking for leaks in
+action	搬迁	relocation of	移动	moving
+action	容量标注	capacity labels for	标记容量	marking the volume of
+object	部门差旅申请	department travel requests	部门出差申请	staff trip applications
+object	部门采购申请	department purchase requests	部门采买申请	staff purchasing applications
+object	部门加班申请	department overtime requests	部门延时工作申请	requests to work extra hours
+object	部门休假申请	department leave requests	部门请假单	staff holiday applications
+action	审批	approval of	审核批准	authorising
+action	退回	return of	退还给提交人	sending back
+action	归档	archiving of	存档	filing completed copies of
+action	签字	signatures on	签署	signing
+object	地方报纸电子订阅	digital newspaper subscriptions	电子报订阅	subscriptions to online newspapers
+object	地方杂志电子订阅	digital magazine subscriptions	电子杂志订阅	subscriptions to online magazines
+object	地方年鉴电子订阅	digital yearbook subscriptions	电子年鉴订阅	subscriptions to online yearbooks
+object	地方周报电子订阅	digital weekly bulletin subscriptions	电子周报订阅	subscriptions to online weekly bulletins
+action	暂停	suspension of	暂时停用	pausing
+action	恢复	resumption of	重新启用	reactivating
+action	价格调整	price changes for	变更费用	adjusting the cost of
+action	开票	invoicing for	开具发票	issuing invoices for
+object	配送中心冷藏包裹	refrigerated parcels at the distribution centre	配送站冷藏件	chilled packages at the depot
+object	配送中心易碎包裹	fragile parcels at the distribution centre	配送站易碎件	breakable packages at the depot
+object	配送中心超重包裹	overweight parcels at the distribution centre	配送站超重件	heavy packages at the depot
+object	配送中心加急包裹	urgent parcels at the distribution centre	配送站急件	express packages at the depot
+action	称重	weighing of	测量重量	checking the weight of
+action	分拣	sorting of	分类	sortation of
+action	装车	vehicle loading for	装入货车	loading trucks with
+action	丢失登记	loss reports for	记录遗失情况	reporting the loss of
+object	摄影棚照明支架	studio lighting stands	影棚灯架	light stands in the studio
+object	摄影棚相机支架	studio camera stands	影棚相机架	camera supports in the studio
+object	摄影棚背景支架	studio backdrop stands	影棚背景架	background supports in the studio
+object	摄影棚话筒支架	studio microphone stands	影棚麦克风架	microphone supports in the studio
+action	租赁	rental of	出租	renting out
+action	组装	assembly of	装配	putting together
+action	拆卸	disassembly of	拆开	taking apart
+action	高度调节	height adjustment for	调整高度	changing the height of
+object	校车早班车票	morning school bus tickets	早间校车票	tickets for the morning school bus
+object	校车晚班车票	evening school bus tickets	傍晚校车票	tickets for the evening school bus
+object	校车周末车票	weekend school bus tickets	周末校车票	tickets for weekend school buses
+object	校车假日车票	holiday school bus tickets	假日校车票	tickets for holiday school buses
+action	预售	advance sales of	提前出售	offering advance sales of
+action	查验	inspection of	核验	checking
+action	退款	refunds for	退还票款	refunding
+action	改签	rebooking of	改换乘车日期	changing travel dates on
+object	城市公园草坪灯	park lawn lights	公园草地灯	lighting for park lawns
+object	城市公园步道灯	park footpath lights	公园小径灯	lighting for park paths
+object	城市公园水池灯	park pond lights	公园池塘灯	lighting for park ponds
+object	城市公园入口灯	park entrance lights	公园大门灯	lighting at park gates
+action	布线	wiring of	连接电线	installing cables for
+action	亮度调节	brightness adjustment for	调节明暗	dimming
+action	定时开关	timer settings for	设置开关时刻	scheduling
+action	报修	repair requests for	申报故障	reporting faults in

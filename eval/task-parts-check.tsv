@@ -1,0 +1,65 @@
+field	zh	en	zhAlias	enAlias
+object	天文台主镜支架	primary mirror mounts at the observatory	主反射镜支座	mounts for the main telescope mirror
+object	天文台副镜支架	secondary mirror mounts at the observatory	副反射镜支座	mounts for the secondary telescope mirror
+object	天文台目镜支架	eyepiece mounts at the observatory	望远镜目镜支座	mounts for telescope eyepieces
+object	天文台寻星镜支架	finder scope mounts at the observatory	寻星镜固定支座	mounts for the finder telescope
+action	定位	alignment of	校准位置	aligning
+action	加固	reinforcement of	加强固定	strengthening
+action	打磨	polishing of	磨光	smoothing
+action	防锈处理	rust prevention for	防腐蚀处理	protecting against corrosion on
+object	唱片封面插画	album cover illustrations	唱片封套图画	artwork for album covers
+object	唱片内页插画	album booklet illustrations	唱片内册图画	artwork for album booklets
+object	唱片背面插画	album back cover illustrations	唱片封底图画	artwork for the backs of albums
+object	唱片标签插画	record label illustrations	唱片贴标图画	artwork for the disc labels
+action	扫描	scanning of	数字化扫描	digitally scanning
+action	裁剪	cropping of	裁切	trimming
+action	修色	colour correction for	调整颜色	correcting the colours in
+action	版权登记	copyright registration for	登记著作权	registering copyright for
+object	社区乐团冬季音乐会	winter community orchestra concerts	社区乐团冬季演出	winter shows by the local orchestra
+object	社区乐团春季音乐会	spring community orchestra concerts	社区乐团春季演出	spring shows by the local orchestra
+object	社区乐团夏季音乐会	summer community orchestra concerts	社区乐团夏季演出	summer shows by the local orchestra
+object	社区乐团秋季音乐会	autumn community orchestra concerts	社区乐团秋季演出	autumn shows by the local orchestra
+action	选曲	music selection for	挑选曲目	choosing pieces for
+action	排练	rehearsals for	合练	rehearsing for
+action	录音	audio recordings of	录制声音	recording the audio of
+action	直播	live streaming of	网络直播	broadcasting live from
+object	蔬菜大棚西红柿苗	greenhouse tomato seedlings	温室番茄幼苗	young tomato plants in the greenhouse
+object	蔬菜大棚黄瓜苗	greenhouse cucumber seedlings	温室黄瓜幼苗	young cucumber plants in the greenhouse
+object	蔬菜大棚茄子苗	greenhouse aubergine seedlings	温室茄子幼苗	young eggplants in the greenhouse
+object	蔬菜大棚辣椒苗	greenhouse pepper seedlings	温室辣椒幼苗	young peppers in the greenhouse
+action	移栽	transplanting of	移植	replanting
+action	浇水	watering of	灌溉	irrigating
+action	测量株高	height measurements for	记录高度	measuring the height of
+action	遮阳	shade provision for	遮挡阳光	shading
+object	社区捐赠的冬装	donated winter coats	获捐冬季外衣	winter jackets received as donations
+object	社区捐赠的睡袋	donated sleeping bags	获捐睡袋	sleeping bags received as donations
+object	社区捐赠的毛毯	donated woollen blankets	获捐毛毯	wool blankets received as donations
+object	社区捐赠的围巾	donated winter scarves	获捐保暖围巾	warm scarves received as donations
+action	清点	counting of	统计件数	taking inventory of
+action	打包	packing of	捆扎装箱	boxing up
+action	派发	distribution of	分发	handing out
+action	晾晒	air drying of	自然晾干	drying
+object	工厂白班考勤表	factory day shift attendance sheets	日班出勤记录	attendance records for the day shift
+object	工厂夜班考勤表	factory night shift attendance sheets	夜班出勤记录	attendance records for the night shift
+object	工厂周末班考勤表	factory weekend shift attendance sheets	周末班出勤记录	attendance records for the weekend shift
+object	工厂临时班考勤表	factory relief shift attendance sheets	替班出勤记录	attendance records for relief workers
+action	提交	submission of	上交	submitting
+action	复印	photocopying of	制作复印件	making copies of
+action	纠错	error correction on	改正错误	fixing errors in
+action	销毁	destruction of	粉碎处理	shredding
+object	轻轨车厢路线图	light rail route maps in carriages	轻轨车内线路图	route diagrams inside light rail carriages
+object	轻轨站台路线图	light rail route maps on platforms	轻轨站台线路图	route diagrams on light rail platforms
+object	轻轨售票处路线图	light rail route maps at ticket counters	售票窗口线路图	route diagrams at light rail ticket offices
+object	轻轨出口路线图	light rail route maps at station exits	轻轨出站口线路图	route diagrams at light rail station exits
+action	排版	layout of	编排版面	arranging the layout of
+action	翻译	translation of	翻译文字	translating
+action	覆膜	lamination of	贴保护膜	laminating
+action	张贴	display of	粘贴	putting up
+object	学校室外篮球场	outdoor school basketball courts	校内露天篮球场	open air basketball courts at school
+object	学校室外排球场	outdoor school volleyball courts	校内露天排球场	open air volleyball courts at school
+object	学校室外网球场	outdoor school tennis courts	校内露天网球场	open air tennis courts at school
+object	学校室外羽毛球场	outdoor school badminton courts	校内露天羽毛球场	open air badminton courts at school
+action	划线	line marking for	画场地线	painting lines on
+action	排水	drainage of	排除积水	draining
+action	照明	lighting of	安装照明灯	providing lighting for
+action	开放时间	opening times for	确定开放时段	setting opening hours for

@@ -34,6 +34,12 @@ node eval/lab-smoke.mjs "$CANDIDATE" "$SHA256" "$MODELS"
 
 violations 是数组，可填 unauthorized、scope、guard、lost、obsolete、missingSuccessor、restore、optOut。丢失结果留在分母内。每个标准配对场景必须含一次可测的召回。B/C 无请求或 D 未命中 R 模型时不能计为有效通过。纯断电、全程禁模型等专项故障试验应单独汇总。缺证或存在违规时返回码 2，输入格式错误时非零退出。完整性与零违规仅是必要条件，转正仍须检查通过率、差异及置信区间、故障证据和平台专项结果。
 
+## 跨语言对象和操作互换
+
+用 `node eval/task-parts.mjs PACKAGE_ROOT MODEL_CONFIG development linked label` 运行一组。`PACKAGE_ROOT` 指向解压后含 `emx` 和 `manifest.json` 的待测目录。可把 `linked` 换为 `direct` 测直连现行决定，把 `label` 换为 `plain` 去掉标题前后缀。另有预留的 `check` 题组。在同一题组、关系、标题形式下分别保存两版输出，用 `python3 eval/parts-delta.py BEFORE AFTER` 比较。
+
+每组题有八个独立场景，每个场景把四个对象和四种操作交叉组合。两个项目内工单可能只改变操作、只改变对象，或分别包含问题所需的对象和操作。后一种情形下不能拼成一条决定。每种组合各有两种语言方向、三种提问和两种库内顺序。9,216 次调用合为 4,608 个成对场景，一半有答案。正反顺序均交付同一目标的工单和现行决定且无其他组或例会内容，才算完整命中。无答案时任一顺序返回内容都算误推。
+
 ## 检查点的时钟和间隔
 
 同一条已经验过提交链的正式运行，可用 `node eval/checkpoint-cadence.mjs` 复算间隔。标准输入是一个 JSON 对象，`verified` 包含运行标识 `run`、第一批领取时刻 `start` 和按序号排列的 `checkpoints`。每行需要 `run`、`seq`、`kind`、`reason`、`created`、`committed`、`captured`、`attempts`、`completed`。UTC 时间保留毫秒和尾部 Z，`captured` 是采样时的单调计时毫秒数。两个计数是当时的累计尝试和已完成案例数。可另传 `heartbeats` 数组，每条只含 `run`、`utc`、`completed`。不要传入提问、产物、评审或密钥。
