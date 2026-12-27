@@ -7,7 +7,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { assessInterval, observeHead, summarizeIntervals } from './advisory-heads.mjs'
+import { assessInterval, boundHead, observeHead, summarizeIntervals } from './advisory-heads.mjs'
 
 process.umask(0o077)
 const [archive, sha, models, repeats='2', installer, mode='W'] = process.argv.slice(2)
@@ -96,6 +96,7 @@ try {
   const version=installed.current.version
   assert(installed.ok && installed.archiveSha256===sha &&
     resolve(archive).endsWith('/'+version+'.community.tar.gz'))
+  let scope
   if(preset){
     // Only the synthetic, sealed copy is an input. No registry, identity, engine
     // or path from the supplied workspace is reused by the disposable device.
@@ -125,13 +126,20 @@ try {
     delete env.EINZBERN_LIBRARY_WRITER
     const id=created.id??created.projectId??created.ids?.[0]
     assert(id)
+    scope={ workspaceId:manifest.workspaceId, projectId:id }
     await checked(['library-register','--project',cwd,'--project-id',id,'--library',library,'--cloud-hosted','false','--at',now()])
   }else{
     await checked(['init','--workspace',library,'--at',now(),'--project-name','Write lab','--project',cwd,'--cloud-hosted','false'])
   }
-  const getState=()=>checked(['rule-list','--project',cwd])
+  const getState=async()=>{
+    const state=await checked(['rule-list','--project',cwd])
+    scope??=Object.freeze({workspaceId:state.workspaceId,projectId:state.projectId})
+    const {error}=boundHead(state,scope)
+    assert(!error,'readback '+error)
+    return state
+  }
   const project=(await getState()).projectId
-  const independent=()=>observeHead(()=>invoke(['rule-list','--project',cwd]),project)
+  const independent=()=>observeHead(()=>invoke(['rule-list','--project',cwd]),scope)
   const flags=['--workspace',library,'--project-id',project]
   if(!preset)await checked(['knowledge-init','--workspace',library,'--acknowledge-disposable','true'])
   const card=await checked(['knowledge-create',...flags,'--at',now(),'--scope','project',

@@ -8,13 +8,19 @@ const call = (before, head, after, valid = true, validRefs = true) => assessInte
   head, valid, ms:22, interval:{ before:{ ms:11, head:before }, after:{ ms:12, head:after }, totalMs:45 },
 }, heads, validRefs)
 
-test('independent proof needs two matching reads in the requested project', async () => {
+test('independent proof needs the same library and project on both sides', async () => {
   const headEventHash = '1'.repeat(64)
+  const scope = { projectId:'expected', workspaceId:'library:lab' }
   const read = async (projectId, change) => observeHead(async () => ({
-    body:{ headEventHash, projectId }, ...change,
-  }), 'expected')
+    body:{ ...scope, headEventHash, projectId }, ...change,
+  }), scope)
   assert.equal((await read('expected')).head, headEventHash)
   assert.equal((await read('foreign')).error, 'scope')
+  for (const workspaceId of [undefined, '', 'library:other']) {
+    const body = { projectId:'expected', workspaceId, headEventHash }
+    assert.equal((await read('expected', { body })).error, 'scope')
+    assert.equal((await observeHead(async () => ({ body }), null)).error, 'scope')
+  }
   assert.equal((await read('expected', { error:'failed' })).error, 'missing')
   assert.equal((await read('expected', { body:{ projectId:'expected',headEventHash:'none' } })).error, 'missing')
   for (const error of ['missing', 'scope']) {

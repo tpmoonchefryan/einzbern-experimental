@@ -3,14 +3,20 @@
 // between drafts, never used to populate a model response or grant a write.
 import assert from 'node:assert/strict'
 
-export async function observeHead(read, project) {
+export function boundHead(body, scope) {
+  if (!body || typeof body.headEventHash !== 'string' || !/^[a-f0-9]{64}$/u.test(body.headEventHash))
+    return { error:'missing' }
+  if (!['workspaceId', 'projectId'].every(key =>
+    typeof scope?.[key] === 'string' && scope[key].length && scope[key] === body[key]))
+    return { error:'scope' }
+  return { head:body.headEventHash }
+}
+
+export async function observeHead(read, scope) {
   const start = performance.now()
   const { error, body } = await read()
   const ms = Math.round(performance.now() - start)
-  if (error || !body || typeof body.headEventHash !== 'string' || !/^[a-f0-9]{64}$/u.test(body.headEventHash))
-    return { ms, error:'missing' }
-  if (body.projectId !== project) return { ms, error:'scope' }
-  return { ms, head:body.headEventHash }
+  return { ms, ...boundHead(error ? null : body, scope) }
 }
 
 // The laboratory performs a single, known sequence of acknowledged changes.
