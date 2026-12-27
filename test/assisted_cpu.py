@@ -108,6 +108,34 @@ class AssistedScores(unittest.TestCase):
         ]:
             self.assertIsNone(subject(a, b, side))
 
+    def test_group_margin_compares_literal_parts_on_both_sides_without_caching(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        model = semantic.CrossLanguage()
+        a, b = "replacing lamps on rental bicycles", "出租自行车车灯的更换"
+        view = []
+
+        def encode(rows):
+            view.append(rows)
+            return np.array([[1., 0.] if t in {a, b} else [0., 1.] for t in rows])
+
+        self.assertIsNone(model.comparison_margin(a, b, encode))
+        model.means = [np.zeros(2), np.zeros(2)]
+        self.assertEqual(model.comparison_margin(a, b, encode), 1.)
+        self.assertEqual(len(view), 1)
+        self.assertLessEqual(len(view[0]), 10)
+        self.assertTrue(all(piece in a or piece in b for piece in view[0]))
+        for piece in ("更换", "rental bicycles"):
+            def tied(batch):
+                values = encode(batch)
+                values[batch.index(piece)] = [1., 0.]
+                return values
+            self.assertEqual(model.comparison_margin(b, a, tied), 0.)
+        for left, right in [(b, b), (a, a), (a + " #ID", b), (a, b * 20), ("", b)]:
+            self.assertIsNone(model.comparison_margin(left, right, encode))
+        self.assertEqual(set(vars(model)), {"means", "backgrounds"})
+
     def test_complete_evidence_is_bounded_separate_and_all_or_empty(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
         semantic = importlib.util.module_from_spec(spec)

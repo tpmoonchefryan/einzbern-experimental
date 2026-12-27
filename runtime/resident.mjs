@@ -155,6 +155,25 @@ export class Resident {
     return result
   }
 
+  // Veto only, after the normal R ranking. Never replaces the prepared
+  // generation, selects another document, or writes a query to the index.
+  comparisonMargin(subject, heading, execution) {
+    const call = async () => {
+      execution?.check?.()
+      requireValue(this.#readPolicy === 'fusion' && !this.#adviceOnly &&
+        [subject, heading].every(v => typeof v === 'string' && v.length > 0 && v.length <= 160),
+        'invalid_request')
+      const score = await this.#send({ id:randomUUID(), profile:'frozen', mode:'comparison_margin',
+        request:{ slot:'R', subject, heading } })
+      requireValue(score === null || (Number.isFinite(score) && Math.abs(score) <= 2.000002),
+        'invalid_comparison')
+      return score
+    }
+    const result = this.#tail.then(call)
+    this.#tail = result.catch(() => {})
+    return result
+  }
+
   async #send(message) {
     requireValue(!this.#closed, 'runtime_closed')
     requireValue(!this.#adviceOnly || message.request.slot === 'W', 'request_mismatch')

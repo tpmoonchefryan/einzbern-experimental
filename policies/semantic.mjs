@@ -18,6 +18,22 @@ function tagged(card, work) {
   return card.title?.endsWith(' [' + work.key + ']') && card.title.indexOf('[') === card.title.lastIndexOf('[')
 }
 
+// A repeated procedural heading is not an independent subject match.
+// Only remove a literal wrapper shared with another eligible title. Use
+// the remaining span solely to challenge a proposed optional group.
+export function comparisonTitle(pool, workRef) {
+  const works = pool.filter(row => row.kind === 'work' && row.status === 'valid' && row.scope !== 'user')
+  const work = works.find(row => row.ref === workRef)
+  if (!work?.title || work.title.length > 160 || /[\r\n]/u.test(work.title) ||
+      !(work.text === work.title || work.text?.startsWith(work.title + '\n'))) return
+  const title = work.title.trim()
+  const prefix = /^(?:procedures?|instructions?|guidelines?|workflow|process) (?:for|on) /iu.exec(title)?.[0]
+  if (prefix && works.some(r => r !== work && r.title?.startsWith(prefix))) return title.slice(prefix.length)
+  const suffix = /的(?:操作|工作)(?:流程|安排|步骤|指南)$/u.exec(title)?.[0]
+  if (suffix && works.some(r => r !== work && r.title?.endsWith(suffix))) return title.slice(0, -suffix.length)
+  return title
+}
+
 // Preserve the complete ordinary top three. An optional fourth item must
 // already be next in rank, explicitly tagged, and attached to the same
 // winning work/decision pair. It cannot introduce another required link.

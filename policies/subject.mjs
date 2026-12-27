@@ -59,5 +59,6 @@ export function subjectChoice(original, focused, pool, links, slots) {
   if (!other || a.score - other.score < .04) return
   const work = pool.find(item => item.kind === 'work' && choice.refs.includes(item.ref))
   if (!work || work.status !== 'valid') return
+  if (choice.reason === 'cross_language_comparison') return choice
   return { refs: choice.refs, reason: 'cross_language_focused' }
 }

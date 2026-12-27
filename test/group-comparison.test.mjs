@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { prepare } from '../engine/generation.mjs'
 import { decide } from '../policies/resident.mjs'
 import { modelInput, validatePrediction } from '../runtime/contract.mjs'
+import { comparisonTitle } from '../policies/semantic.mjs'
 
 const query = 'How does the visitor check in?'
 const work = 'work:0', current = 'minutes:0#D1', note = 'knowledge:0'
@@ -32,11 +33,11 @@ function measurement(visible) {
     .sort((a, b) => b.score - a.score)
 }
 
-async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = x => x } = {}) {
+async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = x => x, verify = () => .10 } = {}) {
   const gen = prepare({ pool, projectId:'p', workspaceId:'w',
     header:{ headEventHash:'h', perPromptBytes:budget } }, () => true)
   let invoked = false
-  const runner = { readPolicy:'fusion', projected:async (slot, scope, records, input, at, id, skip, kind, options) => {
+  const runner = { readPolicy:'fusion', comparisonMargin:verify, projected:async (slot, scope, records, input, at, id, skip, kind, options) => {
     const complete = options?.compareGroups === true
     invoked ||= complete
     const evidence = measurement(records)
@@ -46,6 +47,39 @@ async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = 
   const result = await decide(gen, runner, { slot:'R', query:prompt, limit })
   return { invoked, ...result }
 }
+
+test('one independent veto for the chosen pair, never for a pin or the next group', async () => {
+  for (const linked of [true, false]) for (const size of [2, 8]) {
+    const pool = rows(size, linked)
+    const calls = []
+    const verify = (subject, title) => { calls.push([subject, title]); return .025 }
+    const hit = await trial(pool, { verify })
+    assert.deepEqual(hit.result.refs, [current, work, note])
+    assert.deepEqual(calls, [[query, '确认来访登记要求']])
+    for (const score of [null, undefined, -.3, 0, .024999, 3, NaN, Infinity, '1']) {
+      const miss = await trial(pool, { verify:() => score })
+      assert.deepEqual(miss.result.refs, [])
+      assert.equal(miss.trace.model.selection, 'cross_language_unconfirmed')
+    }
+    const pinned = await trial(pool, { verify, prompt:'Please check LAB-TICKET-0' })
+    assert(pinned.result.refs.includes(work))
+    assert.equal(calls.length, 1)
+    const hidden = pool.map(x => x.ref === work ? { ...x, text:'unrelated title' } : x)
+    assert.deepEqual((await trial(hidden, { verify })).result.refs, [])
+    assert.equal(calls.length, 1)
+  }
+})
+
+test('challenge only a literal, visible heading, removing only repeated procedural wrappers', () => {
+  const input = (a, b) => [a, b].map((title, i) => ({ kind:'work', status:'valid', ref:'work:' + i,
+    title, text:title + '\nA summary' }))
+  const subject = 'replacing the lights on a bicycle'
+  assert.equal(comparisonTitle(input('Procedure for ' + subject, 'Procedure for testing switches'), work), subject)
+  assert.equal(comparisonTitle(input('Procedure for ' + subject, 'Other'), work), 'Procedure for ' + subject)
+  assert.equal(comparisonTitle(input('单车灯具检查的操作流程', '单车维护的操作流程'), work), '单车灯具检查')
+  assert.equal(comparisonTitle(input(subject, 'Other').map(x => ({ ...x, scope:'user' })), work), undefined)
+  assert.equal(comparisonTitle(input('other\ninjected', 'Other'), work), undefined)
+})
 
 test('compare all work, decision and note roles only for bounded, eligible projects', async () => {
   for (const linked of [true, false]) for (const size of [4, 8, 16]) {

@@ -78,6 +78,27 @@ def fragments(text, side):
     return [text[tokens[round(len(tokens) * i / 4)].start():].strip(" .?!") for i in (1, 2, 3)]
 
 
+def comparison_fragments(text, side):
+    """Literal pieces only. Contrast both halves and an explicit modifier, if present."""
+    if len(text) > 160:
+        return []
+    plain = r"[\u3400-\u4dbf\u4e00-\u9fff，。？！、 ]+" if side else r"[A-Za-z .,!?'-]+"
+    if not re.fullmatch(plain, text) or language(text) != side:
+        return []
+    tokens = list((HAN if side else re.compile(r"[A-Za-z]+")).finditer(text))
+    middle = round(len(tokens) / 2)
+    pieces = [text[:tokens[middle - 1].end()], text[tokens[middle].start():]]
+    if side:
+        left, mark, right = text.rpartition("的")
+        if mark and min(len(left), len(right)) >= 2:
+            pieces += [left, right]
+    else:
+        mark = re.search(r"\b(of|for|on|in|at|by|to|from)\b", text, re.I)
+        if mark and min(mark.start(), len(text) - mark.end()) > 2:
+            pieces += [text[:mark.start()], text[mark.end():]]
+    return list(dict.fromkeys(part.strip(" .?!，。！？") for part in pieces if part.strip(" .?!，。！？")))
+
+
 def heading_pair(rows, side):
     """Recognize a single short, plain heading next to a one-line record."""
     if len(rows) != 2 or sum(t["text"].count("\n") for t in rows) != 1:
@@ -97,6 +118,23 @@ class CrossLanguage:
     def __init__(self):
         self.means = None
         self.backgrounds = None
+
+    def comparison_margin(self, subject, title, encode):
+        """A veto on the already chosen pair. No new topics, ranking, links or cache."""
+        source = language(subject)
+        if self.means is None or source is None or language(title) != 1 - source:
+            return None
+        query = comparison_fragments(subject, source)
+        heading = comparison_fragments(title, 1 - source)
+        if min(len(query), len(heading)) < 2:
+            return None
+        vectors = encode([subject, *query, title, *heading])
+        boundary = len(query) + 1
+        a = unit(vectors[:boundary] - self.means[source])
+        b = unit(vectors[boundary:] - self.means[1 - source])
+        full = float(a[0] @ b[0])
+        strongest = max(float(np.max(a[1:] @ b[0])), float(np.max(b[1:] @ a[0])))
+        return round(full - strongest, 6)
 
     def phrase_margin(self, focus, phrase, source, base, shared, encode):
         target = 1 - source
