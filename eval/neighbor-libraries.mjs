@@ -10,7 +10,8 @@ import { pathToFileURL } from 'node:url'
 const [src, cfg, split, condition, option] = process.argv.slice(2)
 assert(['development', 'validation', 'application', 'transfer'].includes(split))
 assert(['linked', 'mixed', 'personal', 'direct', 'unlinked', 'unmarked', 'small-budget'].includes(condition))
-assert(option === undefined || (option === '--absent' && split === 'development' && ['linked', 'direct'].includes(condition)))
+assert(option === undefined || (option === '--absent' && ['development', 'validation'].includes(split) &&
+  ['linked', 'direct'].includes(condition)))
 const load = file => import(pathToFileURL(resolve(src, file)))
 const { prepare } = await load('engine/generation.mjs')
 const { assemble } = await load('engine/library.mjs')
@@ -69,7 +70,8 @@ function entry(i, lang, projectId) {
 
 // Extra independent questions change the requested operation or entity
 // while keeping one side of the original subject. Never feed labels to R.
-const absent = option === '--absent' && readFileSync(join(import.meta.dirname, 'operational-absent.tsv'))
+const absent = option === '--absent' && readFileSync(join(import.meta.dirname,
+  split === 'development' ? 'operational-absent.tsv' : 'operational-absent-validation.tsv'))
 const questions = absent && absent.toString('utf8').trim().split('\n').slice(1).map(line => line.split('\t'))
 if (absent) {
   assert.equal(questions.length, 48)

@@ -61,7 +61,7 @@ node "$engine" doctor --project "$PWD"
 
 `node eval/neighbor-libraries.mjs ENGINE MODEL_CONFIG development linked` 在含 2、8、16 组工单的库内分别测试目标存在、只保留近邻和只保留远处主题三种情形。按相同条件对两个版本各运行一次，将标准输出保存为两个文件，交给 `python3 eval/neighbor-delta.py BEFORE AFTER`。同一问题的正反顺序合计一次。成功要求两种顺序都交付同组工单和决定，且没有其他组的工单、决定或卡片。目标缺席时任一顺序的非空交付都计入误推。
 
-在开发集的 `linked` 或 `direct` 命令后加 `--absent`，可独立检查 576 道有答案的问题及 6,336 道无答案的问题。对两个版本各执行一次，用 `python3 eval/absent-delta.py BEFORE AFTER` 核对。前者按同组工单和决定计分。后者区分改变操作、改变对象和远处主题，任何非空交付都计为误推。每道问题只执行一个排列。主题会在多种问法和库规模下重复出现，不能把调用总数当作独立样本数。
+开发集和复核集各有独立的无答案题目。分别在 `development` 或 `validation` 的 `linked` 或 `direct` 命令后加 `--absent`，可独立检查 576 道有答案的问题及 6,336 道无答案的问题。在同一题组、同一关系下对两个版本各执行一次，用 `python3 eval/absent-delta.py BEFORE AFTER` 核对。前者按同组工单和决定计分。后者区分改变操作、改变对象和远处主题，任何非空交付都计为误推。每道问题只执行一个排列。主题会在多种问法和库规模下重复出现，不能把调用总数当作独立样本数。
 
 ### W 并发请求
 

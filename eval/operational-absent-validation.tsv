@@ -1,0 +1,49 @@
+scope	zh	en
+action	图书馆馆际借书的逾期罚金	overdue penalties on interlibrary loans
+action	城市有轨电车的车门开启速度	door opening speed on city trams
+action	露营地帐篷的清洗费用	cleaning charges for tents at a campground
+action	瓷砖样本的破损登记	recording damage to ceramic tile samples
+action	河畔步行桥的夜间照明	night lighting for the riverside footbridge
+action	果园苹果采摘筐的清洁	cleaning apple picking baskets in the orchard
+action	广播访谈节目的嘉宾邀请	inviting guests for radio interviews
+action	意见调查的匿名答卷评分	scoring anonymous survey responses
+action	植物园温室的湿度测量	measuring humidity in a botanical greenhouse
+action	书店预售订单的取消条件	cancellation terms for bookstore preorders
+action	高架桥下停车位的尺寸要求	size requirements for parking under a viaduct
+action	游泳馆储物柜钥匙的押金	deposits for locker keys at a swimming pool
+action	独立杂志创刊号的征稿日期	submission dates for the first issue of an independent magazine
+action	会议中心同传耳机的租赁	renting interpretation headsets at a convention centre
+action	长途客车随车行李的丢失赔偿	compensation for lost luggage on long distance coaches
+action	联合办公区电话间的隔音检查	checking sound insulation in phone booths in a coworking space
+entity	图书馆电子期刊订阅的续期	extensions of library subscriptions to electronic journals
+entity	写字楼电梯的开门提示音	door chimes on office building lifts
+entity	露营地木屋的预订期限	reservation window for cabins at a campground
+entity	涂料样本的颜色分类	sorting paint samples by colour
+entity	山间步行桥的桥面铺装	surfacing for the mountain footbridge
+entity	果园苹果运输箱的标识	labelling apple shipping crates in the orchard
+entity	电视天气预报节目的剪辑	editing television weather reports before broadcast
+entity	匿名投诉信的归档	archiving anonymous letters of complaint
+entity	办公楼接待大厅的遮阳帘控制	controlling sun shades in an office lobby
+entity	药房预售订单的自取通知	pickup notices for pharmacy preorders
+entity	机场停车楼的收费时间	charging hours for parking at the airport
+entity	游泳馆救生圈的领取	collecting life rings at a swimming pool
+entity	独立出版社首部长篇小说的印数	print run for the first novel of an independent publisher
+entity	会议中心手持话筒的消毒	disinfecting handheld microphones at a convention centre
+entity	长途列车随车行李的重量限制	weight limit for luggage on long distance trains
+entity	联合办公区会议室的预约长度	booking duration for meeting rooms in a coworking space
+unrelated	野生海豚叫声的频谱分析	spectrum analysis of wild dolphin calls
+unrelated	古代铜镜纹样的年代鉴定	dating patterns on ancient bronze mirrors
+unrelated	山顶天文台的星图校准	calibrating star charts at a mountain observatory
+unrelated	社区合唱团的声部分配	assigning vocal parts in a community choir
+unrelated	滩涂盐度的季度变化	seasonal changes in mudflat salinity
+unrelated	木工刨床刀片的研磨	sharpening the blades of a woodworking planer
+unrelated	手工香皂的包装设计	packaging design for handmade soap
+unrelated	雨水收集桶的容量估算	estimating the capacity of rainwater barrels
+unrelated	龙舟比赛航道的抽签	drawing lanes for a dragon boat race
+unrelated	黄铜管乐器的音高调节	tuning the pitch of brass instruments
+unrelated	竹编工艺品的防潮保存	keeping woven bamboo crafts dry
+unrelated	南极考察队员的轮班安排	shift schedules for Antarctic expedition staff
+unrelated	咖啡豆烘焙温度的记录	recording the roasting temperature of coffee beans
+unrelated	古典诗词中的节气意象	seasonal imagery in classical poetry
+unrelated	草原牧场边界的测绘	mapping boundaries of grassland pastures
+unrelated	小型帆船桅杆的升降	raising the mast of a small sailboat

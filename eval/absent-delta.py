@@ -14,9 +14,11 @@ def digest(data):
 def load(path):
     raw = pathlib.Path(path).read_bytes()
     doc = json.loads(raw)
-    assert doc["split"] == "development" and doc["condition"] in {"linked", "direct"}
+    split = doc["split"]
+    assert split in {"development", "validation"} and doc["condition"] in {"linked", "direct"}
     assert doc["budget"] == 1600
-    for key, name in [("source", "development"), ("absent", "absent")]:
+    absent = "absent" if split == "development" else "absent-validation"
+    for key, name in [("source", split), ("absent", absent)]:
         expected = pathlib.Path(__file__).with_name(f"operational-{name}.tsv")
         assert doc[key] == digest(expected.read_bytes())
     rows = {}
@@ -43,7 +45,7 @@ def load(path):
                 kind = ("action", "entity", "unrelated")[q // 16]
                 expected.add((direction, size, start, kind, q, style))
     assert len(expected) == 6912 and set(rows) == expected
-    return doc["condition"], rows, digest(raw)
+    return (split, doc["condition"]), rows, digest(raw)
 
 
 def summarize(left, right):
@@ -81,4 +83,5 @@ if __name__ == "__main__":
     before, a, ha = load(sys.argv[1])
     after, b, hb = load(sys.argv[2])
     assert before == after
-    print(json.dumps({"condition": before, "digests": [ha, hb], "metrics": summarize(a, b)}, indent=2))
+    split, condition = before
+    print(json.dumps({"condition": condition, "split": split, "digests": [ha, hb], "metrics": summarize(a, b)}, indent=2))
