@@ -54,6 +54,53 @@ test('readers and write commands preserve exact scalar ordering, escapes, cycles
   }
 })
 
+test('short records and the stack fallback share cycle checks but never reuse child values', async () => {
+  const readers = await Promise.all(['recall', 'emx-warm', 'emx-advise', 'rule-install'].map(variant))
+  function check(value) {
+    const want = outcome(() => original.canonicalJson(value))
+    for (const impl of readers) assert.deepEqual(outcome(() => impl.canonicalJson(value)), want)
+  }
+  for (const depth of [22, 23, 24, 25, 48, 10001]) {
+    const ref = { x: 1, z: [null, false, '𝄞'] }
+    const chain = [ref]
+    for (let i = 0; i < depth; i++) chain.push(i % 2 ? [chain[i]] : { child: chain[i] })
+    const root = chain.at(-1)
+    check(root)
+    check([root, root])
+    ref.x = root
+    check(root)
+    ref.x = chain[1]
+    check(root)
+    ref.x = -0
+    check(root)
+  }
+  const shared = JSON.parse('{"__proto__":{},"constructor":null,"":0}')
+  const record = { a: shared, b: [shared] }
+  for (const item of [1, Infinity, NaN, 1.25, undefined, 0n, new Date(0), Object.create(null),
+    [,,], '\ud800', '\0', JSON.parse('{"\\u0000":"value"}'), true]) {
+    shared['\0'] = item
+    check(record)
+  }
+})
+
+test('each branch captures children in pinned access order before visiting descendants', async () => {
+  function observed(impl) {
+    const calls = []
+    function watch(value, name) {
+      return new Proxy(value, { get(obj, key) {
+        calls.push([name, key])
+        return obj[key]
+      } })
+    }
+    const leaf = watch({ '😀': 3, '字': 4, '\uFFFF': 5 }, 'leaf')
+    const record = watch({ a: watch([1, leaf], 'array'), b: leaf, c: 0 }, 'record')
+    return [impl.canonicalJson(record), calls]
+  }
+  const expected = observed(original)
+  for (const cmd of ['recall', 'emx-warm', 'emx-advise', 'work-create'])
+    assert.deepEqual(observed(await variant(cmd)), expected)
+})
+
 test('already parsed objects still need exact bytes, complete numbers and scalar ordering', async () => {
   const variants = await Promise.all(['recall', 'emx-advise', 'minutes-record'].map(variant))
   const raw = ['-0\n', '1.0\n', 'true\n', 'false\n', 'null\n', '1e309\n', '9007199254740993\n',

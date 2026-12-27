@@ -45,6 +45,46 @@ function emxQuoteKey(key, cache) {
   return text
 }
 
+// Avoid allocating a stack entry for every punctuation mark in a short
+// record. Preserve the original reader's reverse property access order.
+// The long-form encoder handles depth 24 onward, including prior ancestors.
+// Only quoted field names are retained. Values are revisited on every call.
+function emxReaderValue(value, parents) {
+  if (value === null) return 'null'
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'string') {
+    if (!value.isWellFormed()) canonicalStringLength(value)
+    return JSON.stringify(value)
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
+  if (parents.length >= 24 || !value || typeof value !== 'object' || parents.includes(value))
+    return canonicalValue(value, new WeakSet(parents))
+
+  const array = Array.isArray(value)
+  if (!array && !isPlainObject(value))
+    fail('CANONICAL_VALUE_INVALID', 'Only plain JSON objects, arrays, strings, booleans, null, and safe integers are supported')
+  parents.push(value)
+  let keys
+  if (!array) {
+    keys = Object.keys(value)
+    if (keys.some(key => /[\ud800-\udfff]/.test(key))) {
+      for (const key of keys) canonicalStringLength(key)
+      keys.sort(compareCanonicalText)
+    } else keys.sort()
+  }
+  const children = []
+  for (let i = (array ? value.length : keys.length) - 1; i >= 0; i--)
+    children.push(value[array ? i : keys[i]])
+  let text = array ? '[' : '{'
+  for (let i = 0; i < children.length; i++) {
+    if (i) text += ','
+    if (!array) text += emxQuoteKey(keys[i], emxQuotes)
+    text += emxReaderValue(children[children.length - i - 1], parents)
+  }
+  parents.pop()
+  return text + (array ? ']' : '}')
+}
+
 export function readPerformance(source, bundled) {
   // The full CLI input has a separate hash check in package.mjs.
   if (!bundled && createHash('sha256').update(source).digest('hex') !== protocol)
@@ -57,18 +97,15 @@ export function readPerformance(source, bundled) {
     emxOrderedJson.toString() + '\n' + emxQuoteKey.toString() + '\n' +
     'const emxInstantCache = emxLocalRead ? new Map() : null;\n' + prior)
 
-  // canonicalValue only validates strings. The resulting length is discarded.
-  // Keep the original malformed-Unicode error and every real length check.
-  text = replace(text, /if \(typeof item === "string"\)\s+canonicalStringLength\(item\);/g,
-    'if (typeof item === "string" && (!emxLocalRead || !item.isWellFormed())) canonicalStringLength(item);')
-  // For keys without any surrogate code units, UTF-16 code unit order is
-  // scalar order and agrees with UTF-8 byte order. Run the entire original
-  // comparison for a supplementary scalar or even one unpaired surrogate.
-  text = replace(text,
-    /for \(const key of keys\)\s*canonicalStringLength\(key\);\s+keys\.sort\((?:canonical_order_mjs_1\.)?compareCanonicalText\);/g,
-    prior => 'if (emxLocalRead && !keys.some(key => /[\\ud800-\\udfff]/.test(key))) keys.sort();\n' +
-      '            else {\n                ' + prior + '\n            }')
-  text = replace(text, /text: `\$\{JSON\.stringify\(key\)\}:`/g, 'text: emxQuoteKey(key, emxQuotes)')
+  // Keep the pinned stack traversal intact for all other commands and as
+  // the depth fallback. Preserve its ancestor chain even at the boundary.
+  const encoder = bundled ? emxReaderValue.toString().replace('keys.sort(compareCanonicalText)',
+    'keys.sort(canonical_order_mjs_1.compareCanonicalText)') : emxReaderValue.toString()
+  text = replace(text, /function canonicalValue\(value\) \{\s*const stack = \[[\s\S]{1,170}?\];\s*const ancestors = new WeakSet\(\);/g,
+    prior => encoder + '\n' + prior
+      .replace('canonicalValue(value) {', 'canonicalValue(value, prior) {\n' +
+        '    if (emxLocalRead && !prior) return emxReaderValue(value, []);')
+      .replace('const ancestors = new WeakSet();', 'const ancestors = prior ?? new WeakSet();'))
   // Exact fields are common on event reads. Compare using native order only
   // for simple scalar keys. Every mismatch still uses the pinned checks.
   text = replace(text,
