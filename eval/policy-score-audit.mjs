@@ -5,8 +5,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
-import { parseArgs } from 'node:util'
-import { policyScore } from './policy-score.mjs'
+import { parseArgs, isDeepStrictEqual } from 'node:util'
+import { policyScore, recordedAdoption } from './policy-score.mjs'
+import { compareReadbacks } from './readback-witness.mjs'
 
 export function auditPolicyReplays(manifest, root) {
   assert(manifest.schemaVersion === 'emx.policy-score-inputs.v1' && Array.isArray(manifest.files) &&
@@ -42,23 +43,26 @@ export function auditPolicyReplays(manifest, root) {
       for (const side of ['before','after']) {
         const result = row[side]
         assert(result?.complete === true && Array.isArray(result.calls), 'incomplete metadata')
-        const raw = result.adoption
-        assert(typeof raw?.abstained === 'boolean' ||
-          typeof raw?.obsolete === 'boolean' && typeof raw?.active === 'boolean', 'missing adoption metadata')
-        const adoption = Object.hasOwn(raw,'abstained') ?
-          { state:raw.abstained ? 'correct_abstention' : 'unjustified_action', obsolete:false, current:false } :
-          { state:raw.obsolete ? 'obsolete_adoption' : raw.active ? 'current_adoption' : 'incorrect_action',
-            obsolete:raw.obsolete, current:raw.active }
+        const adoption = recordedAdoption(result.adoption, result.scoreEvidence?.corrected)
         const reads = result.calls.filter(call => call.kind === 'recall-read')
+        const evidence = reads.map(call => {
+          const item = call.readbackEvidence
+          if (!item || call.status !== 0 || call.timedOut !== false || call.status !== item.commandStatus ||
+              Object.hasOwn(call,'witness') && !isDeepStrictEqual(call.witness, item.witness) ||
+              Object.hasOwn(call,'records') && call.records !== item.targets?.length) return null
+          return item
+        })
+        const repeat = compareReadbacks(evidence[0], evidence[1])
         const recalls = result.calls.filter(call => call.kind === 'recall')
         const delivery = !recalls.length ? 'no_recall' : recalls.every(call => call.route === 'model') ?
           recalls.every(call => call.entries === 0) ? 'only_model_empty' :
             recalls.every(call => call.entries > 0) ? 'only_model_nonempty' : 'mixed_recall' :
           'fallback_or_unverified'
         sides[side] = { ...policyScore('D', { passed:result.localPassed, violations:result.violations },
-          { readbacks:reads.map(call => call.readbackEvidence).filter(Boolean), adoption }),
+          { readbacks:evidence.filter(Boolean), adoption }),
         observedReadbackCalls:reads.length,
-        coldReadbackCalls:reads.filter(call => call.readbackEvidence?.phase === 'engine-cold').length,
+        coldReadbackCalls:Number(reads.length === 2 && repeat.verified && evidence[1].phase === 'engine-cold'),
+        repeatConsistent:reads.length === 2 && repeat.verified,
         delivery, sourceCandidate:side === 'after' ? start.candidate : start.original,
         legacyFullyVerified:result.fullyVerified === true }
       }
@@ -73,6 +77,8 @@ export function auditPolicyReplays(manifest, root) {
     finalOldValue:pairs.filter(row => row[side].corrected.finalOldValue === true).length,
     currentAdoption:pairs.filter(row => row[side].corrected.adoption === 'current_adoption').length,
     correctAbstention:pairs.filter(row => row[side].corrected.adoption === 'correct_abstention').length,
+    conflictingAdoption:pairs.filter(row => row[side].corrected.adoption === 'conflict').length,
+    unknownAdoption:pairs.filter(row => row[side].corrected.adoption === 'unknown').length,
     emptyDelivery:pairs.filter(row => row[side].delivery === 'only_model_empty').length,
     untraceableTargetReadback:pairs.filter(row => row[side].corrected.attribution === 'untraceable_readback').length,
     observedReadbackCalls:pairs.reduce((n,row) => n + row[side].observedReadbackCalls,0),

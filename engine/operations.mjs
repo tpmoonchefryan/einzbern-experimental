@@ -39,7 +39,8 @@ export async function performPolicyAction(library, request, adapters) {
     const response = await library.native('EMX-policy-action-scope-check', at)
     await verifyReview(library, response, at)
     requireValue(samePolicyBinding(policyBinding(library, response.headEventHash), binding) &&
-      response.workspaceId === binding.workspaceId, 'policy_snapshot_changed')
+      response.workspaceId === binding.workspaceId &&
+      (response.projectId === undefined || response.projectId === binding.projectId), 'policy_snapshot_changed')
   }
   await checkHead()
   const resolved = []

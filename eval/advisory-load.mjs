@@ -9,6 +9,8 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { adviceScope, assessInterval, auditSuggestion, boundHead, observeHead, summarizeAudits, summarizeIntervals } from './advisory-heads.mjs'
 
+import { recheckWait } from './advisory-wait.mjs'
+
 const scopeObserver = new URL('./advisory-scope.mjs', import.meta.url)
 const scopeObserverSha256 = createHash('sha256').update(readFileSync(scopeObserver)).digest('hex')
 
@@ -320,6 +322,8 @@ try {
         const first=assessInterval(item,visible,validRefs)
         const again=next ? assessInterval(next,visible,checked.evidence==='verified') : undefined
         record.interval={first,repeat:again,elapsedMs:Math.round((next?.interval.finished??interval.finished)-interval.entered)}
+        if(next) record.interval.wait=recheckWait(interval.finished,done.map(r=>r.interval.finished),
+          committed,endBurst,endProof,next.interval.entered)
         const audit = (call, measurement, contentCorrect) => ({ ...measurement,
           status:call.status, reason:call.reason, attempts:call.attempts,
           retryDetails:call.retryDetails ?? [], contentCorrect })

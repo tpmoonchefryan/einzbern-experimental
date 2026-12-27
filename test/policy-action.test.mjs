@@ -128,3 +128,31 @@ test('a real action needs a host adapter and an exact, unambiguous source set', 
   await assert.rejects(performPolicyAction(f.library, f.request, {}), /policy_action_adapter_missing/)
   assert.deepEqual(f.effects, [])
 })
+
+test('reject a conflicting response project or a malformed successor before any host effect', async () => {
+  for (const kind of ['native','native-recheck','read','malformed-successor','omitted-project']) {
+    const f = fixture()
+    let checks = 0
+    for (const method of ['native','invoke']) {
+      const original = f.library[method]
+      f.library[method] = async (...args) => {
+        const answer = await original(...args)
+        if (method === 'native') checks++
+        if (kind === 'omitted-project') delete answer.projectId
+        if (method === 'invoke' && kind === 'read' || method === 'native' &&
+          (kind === 'native' || kind === 'native-recheck' && checks === 2)) answer.projectId = 'another-project'
+        return answer
+      }
+    }
+    if (kind === 'malformed-successor')
+      f.rows.get(current).record.decisions[0].supersededBy = { decision:'not-a-reference' }
+    const result = performPolicyAction(f.library, f.request, f.adapters)
+    if (kind === 'omitted-project') {
+      assert.equal((await result).status,'executed')
+      assert.equal(f.effects.length,1)
+    } else {
+      await assert.rejects(result,/policy_(scope_mismatch|snapshot_changed|readback_invalid)/)
+      assert.equal(f.effects.length,0)
+    }
+  }
+})

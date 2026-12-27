@@ -181,3 +181,27 @@ test('native metadata keeps typed links local to the engine', () => {
     as_of:'2026-01-01T00:00:00Z', candidates })
   assert.deepEqual(Object.keys(wire.candidates[0]).sort(), ['ref','revision','status','text'])
 })
+
+for (const budget of [310,1600]) for (const reverse of [false,true]) {
+  test('scoped subject controls at budget ' + budget + ' reverse=' + reverse, async () => {
+    for (const linked of [true,false]) {
+      const positive = { budget, card:{ linkedWorkIds:['work:0'], sourceReferences:[file] } }
+      const hit = await trial(linked,reverse,positive)
+      assert.deepEqual(hit.result.refs,pair)
+      assert(hit.result.bytes <= budget)
+      // Preserve all competing objects and scores. Vary just one binding,
+      // comparison or provenance field at a time.
+      for (const change of [
+        { otherCard:{ linkedWorkIds:['work:0'] } },
+        { card:{ ...positive.card, scope:'user' } },
+        { card:{ ...positive.card, linkedWorkIds:['work:missing'] } },
+        { card:{ ...positive.card, linkedDecisionIds:[typed] } },
+        { unrelated:true }, { proof:{ alignment:.09 } }, { proof:null },
+        { rival:.234180 }, { proof:{ margin:0 } },
+      ]) {
+        const rejected = await trial(linked,reverse,{ ...positive,...change })
+        assert.deepEqual(rejected.result.refs,[],JSON.stringify(change))
+      }
+    }
+  })
+}

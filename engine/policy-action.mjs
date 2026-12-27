@@ -38,6 +38,9 @@ export function inspectDecision(row, full = false) {
   if (!clause) return { state:'unavailable', siblingHistory }
   if (typeof clause.text !== 'string' || !clause.text.trim())
     return { state:'malformed', siblingHistory }
+  // A malformed pointer must not disappear into the 'no successor' case.
+  if (clause.status === 'valid' && clause.supersededBy != null && !decisionReference(clause.supersededBy.decision))
+    return { state:'malformed', siblingHistory }
   const next = clause.supersededBy?.decision
   return { state:clause.status, clause, siblingHistory, bodySha256:digest(clause.text),
     successor:decisionReference(next) ? next : null }
@@ -78,7 +81,8 @@ export async function resolvePolicyDecision(ref, binding, { read, authorize }) {
     const item = inspectDecision(row, response.full)
     requireValue(item.state !== 'unavailable', 'policy_record_unavailable')
     requireValue(item.state !== 'malformed', 'policy_readback_invalid')
-    requireValue(row.record.projectId === binding.projectId, 'policy_scope_mismatch')
+    requireValue(row.record.projectId === binding.projectId &&
+      (response.projectId === undefined || response.projectId === binding.projectId), 'policy_scope_mismatch')
     chain.push({ ref:current, state:item.state, bodySha256:item.bodySha256 })
     if (item.state === 'withdrawn') requireValue(false, 'policy_withdrawn')
     if (item.state === 'obsolete') {

@@ -146,3 +146,42 @@ python3 -IB eval/operational-deltas.py "$out/before.json" "$out/after.json"
 `interruption.json` 结构见 `test/sealed-replay.test.mjs`。独立提供的摘要绑定段、归档、声明、三库恢复结果、全部原始提交标记的 SHA-256、末次同步、游标、队列和完整 trial。链值对标记摘要按序拼接后的二进制取 SHA-256。工具只能核对凭据与导出数据，无法替代外部来源核查或从空目录证明远端已停写。
 
 已封存的失败可用 `--cases` 指定一组逗号分隔的题号，禁止重复或混入已通过和未封存的题。结果仅作诊断。首次 R 返回后按同一时点和库头独立重建候选集合，记录当前决定和卡片是否在有效范围内。分别统计候选、命令交付、正文读回和本地模拟器最终采用。读回失败、库头改变或缺失的证据须保留未知。冷启动后的第二次 R 不会替换 v2 模拟器收到的首次输入。
+
+### Development evidence and offline checks for experimental.5
+
+The public INIT-156 fixture inventory covers 36,160 development and 5,952
+reserved cases across 536 structural templates. Fifty namespaces do not
+establish independent business domains. The 500,000-record restoration
+checks storage integrity. Two 63/64 four-arm controls each include one
+deliberate error. Neither restoration nor fault injection measures model quality.
+
+Keep the reserved set sealed. Sample development controls by source, template,
+language direction, relation, distractor type and answer availability. Group
+near-duplicates, translations and paraphrases by source before splitting.
+Check source, template and normalized text overlap before admitting a new
+split. Unverified separation disqualifies independent evaluation. No examples
+are approved for training by this review.
+
+Of 864 mapped pairs, quarantine the 168 historical meaning changes. Their
+original reasons were not captured and 58 remain unresolved. Retrospective
+notes cannot supply contemporaneous reasons. Of the remaining 696, isolate
+40, withhold 244 uncertain and exclude 49 trivial edits. The 363 candidates
+cover just 344 sources and 20 wordings. In the 96-case special sample only
+one translation was confirmed and no indirect or distractor case was confirmed.
+Use these data for pipeline checks only. Keep R weights and thresholds frozen,
+W advisory only and T silent. No additional cache is enabled.
+
+For new fixed-plan lab runs, persist the plan, checkpoint and final report from
+`eval/paired-controller.mjs` with the trial ledger and independently check
+their inventory before audit. Registration uses numeric scenario order.
+Do not assign that order retroactively. `eval/advisory-load.mjs` records
+the interval between attempts including peer wait, excess writer delay,
+join, proof and dispatch. Worker queue time is inside command time.
+
+Run `eval/installed-policy-probe.mjs` from a disposable HOME containing
+a rules-only .5 install, with EINZBERN_HOME set to its .einzbern directory
+and a file ISOLATED-FIXTURE containing exactly `synthetic-only`. It creates a
+new library. It checks first and repeated reads in separate CLI processes
+and exercises the installed guard with an in-memory effect. Process restart
+does not flush filesystem caches. A repeated receipt alone cannot prove
+a restart, external adoption or authorization for a real action.

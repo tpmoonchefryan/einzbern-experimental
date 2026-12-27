@@ -67,3 +67,31 @@ export function resourceAdmission({ requested, cpuCores, memoryBytes }, limits) 
   return { admitted: requested > 0 && requested <= limits.maxWorkers && cpuCores > 0 &&
     cpuCores <= limits.maxCores && memoryBytes <= limits.maxMemoryBytes }
 }
+
+// A disconnected or silent stream says nothing about platform allocation.
+// Bound a disappearance only with two successful, complete platform listings.
+// Callers supply the endpoint and boot fingerprint from the original lease.
+export function allocationObservation(samples, binding) {
+  assert(Array.isArray(samples) && [binding.endpoint, binding.boot].every(v =>
+    typeof v === 'string' && v.length), 'invalid allocation binding')
+  let lastPresent = null, firstAbsent = null, previous = -Infinity, unverified = 0
+  for (const row of samples) {
+    const stamp = Date.parse(row.utc)
+    assert(row.source === 'platform-list' && Number.isFinite(stamp) && stamp > previous,
+      'invalid allocation observation')
+    previous = stamp
+    if (row.success !== true || row.complete !== true) { unverified++; continue }
+    assert(Array.isArray(row.instances) && row.instances.every(instance =>
+      typeof instance.endpoint === 'string' && instance.endpoint.length) &&
+      new Set(row.instances.map(instance => instance.endpoint)).size === row.instances.length,
+      'invalid platform inventory')
+    const match = row.instances.find(instance => instance.endpoint === binding.endpoint)
+    if (match) {
+      assert.equal(match.boot, binding.boot, 'allocation fingerprint mismatch')
+      assert(!firstAbsent, 'allocation reappeared after absence')
+      lastPresent = row.utc
+    } else if (lastPresent) firstAbsent ??= row.utc
+  }
+  return { lastPresent, firstAbsent, unverified, disappearanceBounded:firstAbsent !== null,
+    endedAt:null, cause:'unknown' }
+}
