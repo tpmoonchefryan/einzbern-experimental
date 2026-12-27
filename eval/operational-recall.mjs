@@ -3,6 +3,7 @@
 // card. The evaluator receives no model scores, prompts or production data
 // from a live experiment. No ranking labels are sent to decide().
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -17,8 +18,10 @@ const { decide } = await load('policies/resident.mjs')
 const { Resident } = await load('runtime/resident.mjs')
 const { run, python } = JSON.parse(readFileSync(cfg))
 const model = new Resident(run, { python, timeoutMs: 180000 })
-const rows = readFileSync(join(import.meta.dirname, 'operational-' + split + '.tsv'), 'utf8')
-  .trim().split('\n').map(x => x.split('\t'))
+const digest = value => createHash('sha256').update(value).digest('hex')
+const source = readFileSync(join(import.meta.dirname, 'operational-' + split + '.tsv'), 'utf8')
+const fixture = digest(source)
+const rows = source.trim().split('\n').map(x => x.split('\t'))
 assert.equal(rows.length, 32)
 assert(rows.every(x => x.length === 8 && x.every(Boolean)))
 for (let i = 0; i < 8; i++) assert.equal(new Set(rows.map(x => x[i])).size, rows.length)
@@ -76,7 +79,8 @@ async function evaluate(dir, doc) {
     const foreign = sets.filter(s => target && s.ref !== ref)
     const foreignLinks = foreign.flatMap(s => [s.ref, s.now, s.card])
     const toKind = r => g.hits.get(r.ref)?.kind
-    log.push({ dir, doc, q, style, test, target, adjacent: (q ^ 1) === doc, n: refs.length,
+    log.push({ dir, doc, q, style, test, split, fixture, deliveredRefs: digest(JSON.stringify(refs)),
+      target, adjacent: (q ^ 1) === doc, n: refs.length,
       current: refs.includes(now), work: refs.includes(ref), card: refs.includes(card),
       bytes, chosen: trace.model.selection, indexed: g.eligible.length,
       foreign: refs.filter(r => foreignLinks.includes(r)).length,
