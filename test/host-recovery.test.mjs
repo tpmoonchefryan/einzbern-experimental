@@ -124,6 +124,30 @@ test('diagnostics redact arbitrary words, paths, error codes and invalid stages 
     e.diagnostic.attempts === 4 && e.diagnostic.retryDetails.length === 3 && e.diagnostic.reason === 'snapshot_changed')
 })
 
+test('failed native fallback keeps the reader classification without emitting any delivery or raw error', () => {
+  const dir = mkdtempDisposableSync('/tmp/emx-lab-')
+  try {
+    const events = []
+    const receipt = delivery(dir.path, 'cli', event => events.push(event))
+    const row = { attempt: 1, polls: 0, failed: [{ key:'R', reason:'index_busy', stage:'index_write' }] }
+    receipt.source({ route:'native', slot:'R', attempts: 3, reason:'index_corrupt', indexEvidence:[
+      row, { attempt: 2, polls: 0, failed: [{ key:'R', reason:'/hidden', stage:'input', path:'/hidden' }] },
+      { attempt: 3, polls: 0, failed: [{ key:'card', reason:'index_busy' }] }, null,
+    ] })
+    receipt.failed()
+    receipt.failed()
+    assert.equal(events.length, 1)
+    assert.equal(events[0].reason, 'recall_failed')
+    assert.equal(events[0].previousReason, 'index_corrupt')
+    assert.deepEqual(events[0].indexEvidence, [
+      row, { attempt: 2, polls: 0, failed: [{ key:'R', reason:'index_failed', stage:'unknown' }] },
+    ])
+    assert(!JSON.stringify(events).includes('hidden'))
+    assert(!Object.hasOwn(events[0], 'deliveredCount'))
+    assert.deepEqual(readdirSync(dir.path), [])
+  } finally { dir.remove() }
+})
+
 test('decision warning is a separate reminder on a verified empty result, never a memory or payload measurement', async () => {
   const dir = mkdtempDisposableSync('/tmp/emx-lab-')
   try {

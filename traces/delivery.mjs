@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 import { decisionRisk } from '../policies/decision-risk.mjs'
+import { indexCause, indexStage } from '../runtime/index-evidence.mjs'
 import { consent } from './consent.mjs'
 
 const hosts = new Set(['codex', 'antigravity', 'claude-code', 'kiro', 'devin', 'opencode', 'dsh', 'cli'])
 const routes = new Set(['model', 'rules-pinned', 'native'])
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
+
+// A failed native fallback can otherwise hide the preceding reader fault.
+// Keep its bounded classification only, never diagnostic input from the host.
+function priorReaderFaults(info) {
+  if (info.route !== 'native' || !Array.isArray(info.indexEvidence)) return {}
+  const indexEvidence = []
+  for (const item of info.indexEvidence.slice(0, 4)) {
+    const attempt = count(item?.attempt)
+    if (!attempt || attempt > 4 || item.polls !== 0 || !Array.isArray(item.failed) ||
+        item.failed.length !== 1 || item.failed[0]?.key !== 'R') continue
+    const { reason, stage } = item.failed[0]
+    indexEvidence.push({ attempt, polls: 0, failed: [{ key: 'R', reason: indexCause(reason), stage: indexStage(stage) }] })
+  }
+  return indexEvidence.length ? { indexEvidence } : {}
+}
 
 // Only the recall portion of the final host payload. A line can contain UTF-8,
 // and only separators between lines count towards the injection budget.
@@ -36,7 +52,8 @@ export function delivery(directory, host, debug, allowReminder = true) {
       try {
         debug?.({ route: 'error', slot: 'R', reason: 'recall_failed', stage: 'delivery',
           attemptedRoute: info.route, previousReason: info.reason, attempts: info.attempts ?? 0,
-          retries: info.retries ?? [], retryDetails: info.retryDetails ?? [], elapsedMs: info.elapsedMs })
+          retries: info.retries ?? [], retryDetails: info.retryDetails ?? [], elapsedMs: info.elapsedMs,
+          ...priorReaderFaults(info) })
       } catch { /* Preserve the native exit status. */ }
     },
     async finish(lines, nativeIndexed, overBudget = false) {
