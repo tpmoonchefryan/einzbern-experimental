@@ -8,9 +8,12 @@ const url = new URL('../.baselines/einzbern/dist/build/packages/protocol/src/ind
 const source = readFileSync(url, 'utf8')
 const original = await import(url)
 
-async function variant(command) {
+async function variant(command, { bundled = false } = {}) {
   // A data URL allows an independent module instance without modifying any baseline.
-  const esm = (command ? readPerformance(source, false) : source)
+  const input = bundled ? source.replaceAll('.sort(compareCanonicalText)',
+    '.sort(canonical_order_mjs_1.compareCanonicalText)') +
+    '\nconst canonical_order_mjs_1 = { compareCanonicalText };\n' : source
+  const esm = (command ? readPerformance(input, bundled) : source)
     .replaceAll(/from "(\.[^"]+)"/gu, (_, spec) => 'from "' + new URL(spec, url).href + '"')
     .replace('includes(process.argv[2])', 'includes(' + JSON.stringify(command) + ')') +
     '\nexport { assertExactFields }\n'
@@ -25,6 +28,8 @@ function outcome(f) {
 test('a build refuses a changed protocol source or a missing CLI anchor', () => {
   assert.throws(() => readPerformance(source + ' ', false), /unverified protocol reader/)
   assert.throws(() => readPerformance('export default 1', true), /reader shape changed/)
+  assert.throws(() => readPerformance(source.replace('const fields = Object.keys(event)',
+    'const fields = Reflect.ownKeys(event)'), true), /reader shape changed/)
 })
 
 test('readers and write commands preserve exact scalar ordering, escapes, cycles and rejection reasons', async () => {
@@ -131,6 +136,65 @@ test('exact field checks preserve malformed-key and unexpected-field diagnostics
       const read = impl => outcome(() => impl.assertExactFields(value, Object.freeze(expected), 'test'))
       const prior = read(base)
       for (const impl of variants) assert.deepEqual(read(impl), prior)
+    }
+  }
+})
+
+test('field membership preserves all independent record checks in both stream formats', async () => {
+  const readers = await Promise.all([
+    variant('emx-advise'), variant('emx-warm'), variant('recall'), variant('work-create'),
+    ...['rule-list', 'recall-read', 'minutes-record'].map(command => variant(command, { bundled:true })),
+  ])
+  const deviceId = '1'.repeat(32)
+  const streamId = original.deriveStreamId('library:field-check', deviceId)
+  const hex = 'a'.repeat(64)
+  function *shapes(item) {
+    const pairs = Object.entries(item)
+    yield Object.fromEntries(pairs.toReversed())
+    yield Object.assign(Object.create(null), item)
+    yield Object.defineProperty({ ...item }, 'ignored', { value: true })
+    yield { ...item, [Symbol('ignored')]: true }
+    for (const [name, value] of pairs) {
+      const other = { ...item }
+      delete other[name]
+      yield other
+      for (const field of ['extra', '__proto__', 'x\0y', '😀', '\ud800']) yield { ...other, [field]: value }
+    }
+    yield { ...item, extra: true }
+  }
+  for (const legacy of [false, true]) {
+    const schema = legacy ? original.LEGACY_EVENT_SCHEMA_VERSION : original.EVENT_SCHEMA_VERSION
+    const id = legacy ? original.deriveLegacyEventId : original.deriveEventId
+    const expected = { streamId, deviceId, eventId: n => id(streamId, n) }
+    const make = (sequence, priorHash) => ({ id: expected.eventId(sequence), streamId, sequence,
+      priorHash, occurredAt:'2026-02-28T18:14:37Z', payload:['☃', { seq:sequence }],
+      ...(legacy ? {} : { clock:sequence, deviceId }) })
+    const first = original.createEvent(make(1, null), schema)
+    const input = make(2, first.eventHash)
+    const second = original.createEvent(input, schema)
+    const fields = original.eventInputFields(schema)
+    assert.equal(new Set(fields).size, fields.length)
+    assert(fields.every(s => /^[A-Za-z]+$/u.test(s)))
+    for (const item of shapes(input)) {
+      const create = impl => outcome(() => impl.createEvent(item, schema))
+      const prior = create(original)
+      for (const impl of readers) assert.deepEqual(create(impl), prior)
+    }
+    const edits = [{ id:first.id }, { occurredAt:'2026-02-29T00:00:00Z' }, { sequence:3 },
+      { streamId:'stream:other' }, { schemaVersion:'invalid' }, { payload:[] }, { payloadHash:hex },
+      { eventHash:hex }, { clock:1 }, { deviceId:'2'.repeat(32) }]
+    const wrongPrior = original.createEvent(make(2, hex), schema)
+    assert.equal(original.findStreamChainBreak([first, second], expected), null)
+    assert.equal(original.findStreamChainBreak([first, wrongPrior], expected).kind, 'priorHash')
+    for (const evt of [...shapes(second), wrongPrior, ...edits.map(e => ({ ...second, ...e }))]) {
+      const events = [first, evt]
+      const validate = impl => outcome(() => impl.validateStreamChain(events, expected))
+      const prior = validate(original)
+      const broken = original.findStreamChainBreak(events, expected)
+      for (const impl of readers) {
+        assert.deepEqual(impl.findStreamChainBreak(events, expected), broken)
+        assert.deepEqual(validate(impl), prior)
+      }
     }
   }
 })

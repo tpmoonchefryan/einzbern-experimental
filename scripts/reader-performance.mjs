@@ -45,6 +45,20 @@ function emxQuoteKey(key, cache) {
   return text
 }
 
+// Object.keys gives distinct enumerable names. The pinned event input and
+// record shapes have distinct ASCII names too. Equal size and membership
+// therefore prove exact equality regardless of the original field order.
+// Keep the upstream comparison for every mismatch and all other schemas.
+function emxSameFields(keys, shape) {
+  return keys.length === shape.length && shape.every(key => keys.includes(key))
+}
+
+function emxRecordFields(event, compare) {
+  const keys = Object.keys(event)
+  const shape = eventRecordFields(event.schemaVersion)
+  return emxSameFields(keys, shape) || keys.sort(compare).join('\0') === shape.sort(compare).join('\0')
+}
+
 // Avoid allocating a stack entry for every punctuation mark in a short
 // record. Preserve the original reader's reverse property access order.
 // The long-form encoder handles depth 24 onward, including prior ancestors.
@@ -95,6 +109,7 @@ export function readPerformance(source, bundled) {
     'const emxLocalRead = ' + cmd + ';\n' +
     'const emxQuotes = emxLocalRead ? new Map() : null;\n' +
     emxOrderedJson.toString() + '\n' + emxQuoteKey.toString() + '\n' +
+    emxSameFields.toString() + '\n' + emxRecordFields.toString() + '\n' +
     'const emxInstantCache = emxLocalRead ? new Map() : null;\n' + prior)
 
   // Keep the pinned stack traversal intact for all other commands and as
@@ -111,9 +126,19 @@ export function readPerformance(source, bundled) {
   text = replace(text,
     /function assertExactFields\(value, expected, label\) \{[\s\S]{0,480}?const keys = Object\.keys\(value\);/g,
     prior => prior + '\n' +
+      '        if (emxLocalRead && label === "Event inputs" &&\n' +
+      '            (expected === EVENT_INPUT_FIELDS || expected === LEGACY_EVENT_INPUT_FIELDS) &&\n' +
+      '            emxSameFields(keys, expected)) return;\n' +
       '        if (emxLocalRead && Array.isArray(expected) && !keys.some(k => /[\\ud800-\\udfff]/.test(k)) &&\n' +
       '            expected.every(k => typeof k === "string" && !/[\\ud800-\\udfff]/.test(k)) &&\n' +
       '            keys.sort().join("\\0") === [...expected].sort().join("\\0")) return;')
+  // Only replace the field comparison. Independent identity, clock,
+  // payload, event and predecessor checks must still run for every event.
+  const fields = /const fields = Object\.keys\(event\)\.sort\(((?:canonical_order_mjs_1\.)?compareCanonicalText)\)\.join\("\\0"\);\s*if \(fields !== \[\s*\.\.\.eventRecordFields\(event\.schemaVersion\)\s*\]\.sort\(\1\)\.join\("\\0"\)\)\s*return broken\("fields"\);/g
+  text = replace(text, fields, (prior, compare) =>
+    'if (emxLocalRead) {\n' +
+    '            if (!emxRecordFields(event, ' + compare + ')) return broken("fields");\n' +
+    '        } else {\n            ' + prior + '\n        }')
   // Exact byte-for-byte equality is mandatory, including the final LF.
   // Duplicates, reordered numeric keys, escapes and malformed numbers fall
   // through to the original, preserving its precise rejection reason.
