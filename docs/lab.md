@@ -72,6 +72,14 @@ node eval/advisory-timing.mjs "$out"
 
 `node eval/index-installed.mjs "$archive" "$digest" "$models" "$installer" --cycles=32` 用一次隔离安装反复重启临时服务，每次使用新索引，在不改库头的条件下轮换 1、4、8、16 个预热请求。每轮单报成功和失败，检查 SQLite 完整性。去掉 `--cycles` 可以单独测短锁、长锁、持续锁和坏行，追加 `--idle` 再测空闲后重新预热。人为加锁验证的是已知故障下的行为，不能据此反推历史 `index_failed` 的原因。
 
+### 逐条核验 W 的独立读回成本
+
+在上述 W 配对命令前加 `EMX_LOAD_HEADS=draft` 并保留 `EMX_LOAD_RECHECK=1`。每条草稿在建议命令前后各执行一次独立 `rule-list`，复核时也各读一次。仍保留整批读回作为对照。两种读回模式的并发负载不同，耗时分开报告。
+
+同一项目中，两个读回与模型返回的库头一致、引用与当前内容相符才算 `verified`。跨越写入但落在已确认的更新区间内记 `changed`。窗口外的旧头或未来头即使出现在同批的其他请求中也记 `mismatch`。缺证、模型失败和错头始终保留，后续成功不能抵扣。只重发草稿，不重放写入。
+
+`intervals` 按草稿计数。变更组对每条有有效模型回复且库头已知的草稿保留一次固定复核。首次前读至后读的 P95 见 `p95FirstMs`，加上每次复核自身耗时见 `p95ActiveMs`，连同等待批内其他请求、写入确认以及复核前整批读回的总时间见 `p95ElapsedMs`。`readbacks` 只统计逐条读回次数。
+
 ### 失败案例配对复放
 
 仅使用已校验的 X3-r1 交接 tar、原版 v2 控制器副本和与本仓版本匹配的候选包。checked 下需有 harness 目录的 controller、scenarios、scorer、persistence、recover 五个 mjs 文件和 bundle/eval/trial.mjs。工具在临时目录验证并复制所需模块，固定输入、模型和评分器，只替换候选版本与摘要。每个案例两边各用独立空库，按相同脚本重建。默认不接受输入，须明确选择模式。

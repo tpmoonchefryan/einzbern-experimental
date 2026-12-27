@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { assessInterval, observeHead, summarizeIntervals } from './advisory-heads.mjs'
 
 process.umask(0o077)
 const [archive, sha, models, repeats='2', installer, mode='W'] = process.argv.slice(2)
@@ -20,6 +21,8 @@ const bank=Number(process.env.EMX_LOAD_BANK??0)
 assert(Number.isSafeInteger(bank) && bank>=0 && bank<=8192)
 const cold=process.env.EMX_LOAD_COLD==='1'
 const recheck=process.env.EMX_LOAD_RECHECK==='1'
+const headMode=process.env.EMX_LOAD_HEADS ?? 'burst'
+assert(headMode==='burst' || headMode==='draft' && mode==='W' && recheck)
 const preset=process.env.EMX_LOAD_SEALED_X3
 const manifestHash=process.env.EMX_LOAD_MANIFEST_SHA
 assert(preset===undefined ? manifestHash===undefined :
@@ -128,6 +131,7 @@ try {
   }
   const getState=()=>checked(['rule-list','--project',cwd])
   const project=(await getState()).projectId
+  const independent=()=>observeHead(()=>invoke(['rule-list','--project',cwd]),project)
   const flags=['--workspace',library,'--project-id',project]
   if(!preset)await checked(['knowledge-init','--workspace',library,'--acknowledge-disposable','true'])
   const card=await checked(['knowledge-create',...flags,'--at',now(),'--scope','project',
@@ -215,12 +219,17 @@ try {
       const relevant=isCard && (i+round)%4===0
       const draft=isCard ? relevant ? 'Batch transfer retry schedule' : 'Cumulonimbus clouds in a tropical cyclone' : 'Transport record audit'
       const suffix=varied?' '+(i%2?'合成审阅批次':'synthetic sample')+' '+[round,n,Number(changing),i].join('-'):''
+      const entered=performance.now()
+      const priorRead=headMode==='draft' ? await independent() : undefined
       const start=performance.now()
       const {body,error,diagnostic:diag,status}=await invoke(['emx-advise',kind],draft+suffix)
       const end=performance.now()
+      const afterRead=headMode==='draft' ? await independent() : undefined
+      const finished=performance.now()
       const resp=body?.response
       const valid=!error && supported(body,diag,isCard)
       return {kind,end,status,refs:valid?resp.suggestions:[],pool:diag?.count,ms:Math.round(end-start),head:diag?.head,valid,reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
+        ...(priorRead && { interval:{ before:priorRead, after:afterRead, entered, finished, totalMs:Math.round(finished-entered) } }),
         clientMs:diag?.elapsedMs,serviceMs:diag?.service_ms,inferenceMs:diag?.inference_ms,
         profile:diag?.timings,worker:diag?.workerTiming,retryDetails:diag?.retryDetails,
         attempts:diag?.attempts??null,retryReasons:diag?.retries??[],cardCorrect:isCard?Boolean(valid&&(relevant?resp.suggestions.includes(card.id):resp.suggestions.length===0)):null}
@@ -255,7 +264,8 @@ try {
       afterRetry:repeat?Math.round(performance.now()-endRetry):0}
     const totalMs=Math.round(performance.now()-proofStart)
     let index=0
-    for(const {head,end,refs,...record} of done){
+    for(const item of done){
+      const {head,end,refs,interval,...record}=item
       const unexpected=record.valid && !visible.has(head)
       const overlappingPrior=record.valid && changing && head!==after && end>=committed
       const validRefs=record.valid && refs.every(ref=>record.kind==='card' ? ref===card.id :
@@ -267,6 +277,11 @@ try {
           stable.headEventHash!==after?'changed':next.head!==after ||
           !next.refs.every(ref=>record.kind==='card'?ref===card.id:background.has(ref)||ref===prior+'#D1') ?
             'mismatch':'verified',
+      }
+      if(interval){
+        const first=assessInterval(item,visible,validRefs)
+        const again=next ? assessInterval(next,visible,checked.evidence==='verified') : undefined
+        record.interval={first,repeat:again,elapsedMs:Math.round((next?.interval.finished??interval.finished)-interval.entered)}
       }
       rows.push({...record,n,changing,round,unexpected,overlappingPrior,validRefs,observedMs,totalMs,readsMs,checked,
         evidence:!record.valid?'unverified':unexpected||!validRefs?'mismatch':changing?'changed':'verified'})
@@ -353,7 +368,9 @@ try {
   const final=(await checked(['emx-warm','--wait'])).head
   assert.equal(final,(await getState()).headEventHash)
   assert(!existsSync(join(app,'events.sqlite')))
-  console.log(JSON.stringify({version,sha,fixture,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,rows}))
+  const intervals=summarizeIntervals(rows)
+  console.log(JSON.stringify({version,sha,fixture,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,headMode,intervals,rows}))
+  if(!arm && intervals?.failed) process.exitCode=2
   // The paired parent must receive both full denominators before setting its exit status.
   if(!arm && (checks.some(c=>!c.valid) ||
       rows.some(r=>!r.valid || r.unexpected || r.validRefs===false || r.cardCorrect===false ||

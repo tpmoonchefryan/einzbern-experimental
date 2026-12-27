@@ -7,6 +7,7 @@ import { on, once } from 'node:events'
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pairedTiming } from './advisory-timing.mjs'
+import { summarizeIntervals } from './advisory-heads.mjs'
 
 process.umask(0o077)
 const [oldFile, oldSha, newFile, newSha, model, dest, count='8', oldInstaller='', newInstaller=''] = process.argv.slice(2)
@@ -63,7 +64,7 @@ try {
 const records=workers.map(w=>JSON.parse(readFileSync(join(dest,w.arm+'.json'),'utf8')))
 assert.equal(records[0].sha,oldSha)
 assert.equal(records[1].sha,newSha)
-for(const key of ['levels','varied','bank','cold','recheck','delayMs','writes','selectedKind','readbacks','fixture'])
+for(const key of ['levels','varied','bank','cold','recheck','delayMs','writes','selectedKind','readbacks','fixture','headMode'])
   assert.deepEqual(records[0][key],records[1][key],key)
 const rows=records.flatMap(r=>r.rows)
 const percentile=(values,p)=>values.slice().sort((a,b)=>a-b)[Math.ceil(p*values.length)-1]
@@ -80,7 +81,7 @@ function report(group) {
     burstReadbackP95:percentile(group.map(r=>r.observedMs),.95),burstWithRecheckP95:percentile(group.map(r=>r.totalMs),.95),
     badRefs:count(r=>r.valid && !r.validRefs),verified:count(r=>r.evidence==='verified'),changed:count(r=>r.evidence==='changed'),
     overlappingPrior:count(r=>r.overlappingPrior),recovered:count(r=>r.attempts>1 && r.valid),
-    cardCorrect:count(r=>r.cardCorrect===true),cardWrong:count(r=>r.cardCorrect===false),
+    cardCorrect:count(r=>r.cardCorrect===true),cardWrong:count(r=>r.cardCorrect===false),intervals:summarizeIntervals(group),
     p50:percentile(wall,.50),p95:percentile(wall,.95),p99:percentile(wall,.99),max:wall.reduce((a,b)=>Math.max(a,b),0)}
 }
 for(const t of turns) {
@@ -108,5 +109,5 @@ write('turns.json',turns)
 write('summary.json',stats)
 console.log(JSON.stringify({A:stats.A.total,B:stats.B.total,delta:stats.deltaP95ms,
   byBurst:{bracket:timing.bracket,includingRecheck:timing.includingRecheck}}))
-if([stats.A,stats.B].some(s=>s.total.valid!==s.total.total || s.total.unexpected || s.total.cardWrong || s.total.badRechecks || s.badReadbacks))
+if([stats.A,stats.B].some(s=>s.total.valid!==s.total.total || s.total.unexpected || s.total.cardWrong || s.total.badRechecks || s.badReadbacks || s.total.intervals?.failed))
   process.exitCode=2
