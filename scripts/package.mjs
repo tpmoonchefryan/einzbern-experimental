@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readPerformance } from './reader-performance.mjs'
 import { segmentReader } from './segment-reader.mjs'
+import { availabilityReader } from './darwin-availability.mjs'
 import { referenceReader } from './reference-reader.mjs'
 import { createHash } from 'node:crypto'
 import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempDisposableSync, lstatSync } from 'node:fs'
@@ -132,6 +133,8 @@ const protocolReader = join(overlay, core, 'packages/protocol/src/index.js')
 writeFileSync(protocolReader, readPerformance(readFileSync(protocolReader, 'utf8'), false))
 const streamReader = join(overlay, core, 'packages/core/src/akasha.js')
 writeFileSync(streamReader, segmentReader(readFileSync(streamReader, 'utf8'), false))
+const availability = join(overlay, core, 'packages/core/src/source-verification-native.js')
+writeFileSync(availability, availabilityReader(readFileSync(availability, 'utf8'), false))
 const knowledge = join(overlay, core, 'packages/core/src/knowledge-core.js')
 writeFileSync(knowledge, crest(readFileSync(knowledge, 'utf8')))
 for (const module of ['codex-peer-batch.js', 'codex-peer-hooks.js']) {
@@ -250,7 +253,7 @@ for (const [name, pin] of Object.entries(pins)) {
     text = replaceOnce(text, 'if (!first.entries.some((entry) => entry.path === "scripts/einzbern.mjs"))',
       'if (!["scripts/einzbern.mjs", "scripts/einzbern-core.mjs"].every(path => first.entries.some(entry => entry.path === path)))')
     const reader = segmentReader(readPerformance(referenceReader(text), true), true)
-    writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), reader, { flag: 'wx' })
+    writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), availabilityReader(reader, true), { flag: 'wx' })
     text = readFileSync(join(base, 'scripts/entry.mjs'), 'utf8')
   }
   writeFileSync(path, text)
