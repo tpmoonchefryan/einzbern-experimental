@@ -312,13 +312,15 @@ export function challengeFor(choice, evidence, generation, hard, groups) {
       .filter(r => r.kind === 'work' && r.ref !== work).map(r => comparisonTitle(generation.eligible, r.ref))
     return { work, required:true, alternatives, minimumLead }
   }
-  if (!['cross_language', 'cross_language_linked'].includes(choice.reason) ||
+  // A focused retry changes the trace label. It must not remove a veto
+  // that would apply to the very same strong work/decision pair.
+  if (!['cross_language', 'cross_language_linked', 'cross_language_focused'].includes(choice.reason) ||
       evidence?.length !== generation.eligible.length) return
   const links = groups ?? comparisonLinks(generation, hard)
   if (!links) return
   for (const [work, [current]] of links) {
     if (choice.refs[0] !== work && choice.refs[0] !== current) continue
-    if (choice.reason === 'cross_language_linked' &&
+    if ((choice.reason === 'cross_language_linked' || choice.refs.length > 1) &&
         (choice.refs[0] !== current || choice.refs[1] !== work)) return
     return { work, required:false }
   }

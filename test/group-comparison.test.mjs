@@ -186,6 +186,48 @@ test('word alignment cannot choose a group and an unavailable score is not a cou
   }
 })
 
+test('focusing a question cannot bypass term counterevidence for the same linked pair', async () => {
+  const subject = 'verification of guest arrival records'
+  const prompt = 'What was previously agreed about ' + subject + '?'
+  const gen = prepare({ pool:rows(2), projectId:'p', workspaceId:'w',
+    header:{ headEventHash:'h', perPromptBytes:1600 } }, () => true)
+  for (const [proof, reason] of [
+    [null, 'cross_language_focused'],
+    [{ margin:.07, alignment:.1 }, 'cross_language_focused'],
+    [{ margin:.07, alignment:.099999 }, 'cross_language_alignment'],
+    [{ margin:-.01, alignment:.12 }, 'cross_language_fragment'],
+  ]) {
+    let checked = 0
+    const queries = []
+    const runtime = {
+      readPolicy:'fusion',
+      async projected(slot, scope, records, input) {
+        queries.push(input)
+        const scores = input === prompt ? [.26, .22, .14, .03, .11, .09, .06, .05]
+          : [.52, .36, .22, .03, .11, .09, .06, .05]
+        const evidence = records.map(({ ref }, i) => ({
+          ref, score:scores[i], background_rms:.08, background_peak:.14,
+        })).sort((a, b) => b.score - a.score)
+        evidence[0].subject = { score:.23, lead:.01, phrase_margin:.05 }
+        return { abstain:true, reason_code:'NO_TERM_SUPPORT', ranked:evidence, cross_language:evidence }
+      },
+      comparisonEvidence(text, heading, others, _execution, minimumLead) {
+        checked++
+        assert.equal(text, subject)
+        assert.equal(heading, '确认来访登记要求')
+        assert.deepEqual(others, [])
+        assert.equal(minimumLead, undefined)
+        return proof && { ...proof, score:.52, others:[] }
+      },
+    }
+    const result = await decide(gen, runtime, { slot:'R', query:prompt, limit:8 })
+    assert.deepEqual(queries, [prompt, subject])
+    assert.equal(checked, 1)
+    assert.equal(result.trace.model.selection, reason)
+    assert.deepEqual(result.result.refs, reason === 'cross_language_focused' ? [current,work,note] : [])
+  }
+})
+
 test('a fragment advantage can veto a strong work or decision, without electing a different group', async () => {
   for (const linked of [true, false]) for (const size of [2, 8]) for (const winner of [work, current]) {
     const pool = rows(size, linked)
