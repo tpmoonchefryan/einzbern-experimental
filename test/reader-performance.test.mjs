@@ -10,9 +10,10 @@ const original = await import(url)
 
 async function variant(command) {
   // A data URL allows an independent module instance without modifying any baseline.
-  const esm = readPerformance(source, false)
+  const esm = (command ? readPerformance(source, false) : source)
     .replaceAll(/from "(\.[^"]+)"/gu, (_, spec) => 'from "' + new URL(spec, url).href + '"')
-    .replace('includes(process.argv[2])', 'includes(' + JSON.stringify(command) + ')')
+    .replace('includes(process.argv[2])', 'includes(' + JSON.stringify(command) + ')') +
+    '\nexport { assertExactFields }\n'
   return import('data:text/javascript;base64,' + Buffer.from(esm).toString('base64'))
 }
 
@@ -50,6 +51,40 @@ test('readers and write commands preserve exact scalar ordering, escapes, cycles
     const expected = outcome(() => original.assertCanonicalJson(raw))
     for (const impl of versions)
       assert.deepEqual(outcome(() => impl.assertCanonicalJson(raw)), expected)
+  }
+})
+
+test('already parsed objects still need exact bytes, complete numbers and scalar ordering', async () => {
+  const variants = await Promise.all(['recall', 'emx-advise', 'minutes-record'].map(variant))
+  const raw = ['-0\n', '1.0\n', 'true\n', 'false\n', 'null\n', '1e309\n', '9007199254740993\n',
+    '"\\u0061"\n', '{"x":1,"x":2}\n', '{"a":[1,2],"a":1}\n', '{"b":1,"a":0}\n',
+    '{"😀":1,"\ue000":2}\n', '{"\ue000":2,"😀":1}\n', '{"toJSON":null,"x":1}\n',
+    '{"__proto__":true}\n', '{"1":1,"10":2,"2":3}\n', '{"1":1,"2":3,"10":2}\n',
+    '{"\\udc00":0}\n', '"\udc00"\n', '[1]\r\n', '[1]\n\n', '\uFEFF{}\n',
+    '['.repeat(512) + '0' + ']'.repeat(512) + '\n']
+  for (let i = 0; i < 2049; i++) {
+    const name = 'key-' + i + '"\\\t' + '列'.repeat(i % 72)
+    const item = { a:[false, true, null, i, -i], [name]:{ field:'\u2028\n😀' }, z:'end' }
+    const canonical = original.canonicalJson(item)
+    raw.push(canonical, canonical.replace('false', ' false'))
+    for (const impl of variants) assert.equal(impl.canonicalJson(item), canonical)
+  }
+  for (const text of raw) {
+    const expected = outcome(() => original.assertCanonicalJson(text))
+    for (const impl of variants) assert.deepEqual(outcome(() => impl.assertCanonicalJson(text)), expected)
+  }
+})
+
+test('exact field checks preserve malformed-key and unexpected-field diagnostics', async () => {
+  const [base, ...variants] = await Promise.all([null, 'emx-warm', 'recall', 'work-create'].map(variant))
+  const fields = [['a','b'], ['12','5','b'], ['\u0000x','\u2028'], ['\ud800'], ['\udfff'],
+    ['\ue000','😀'], ['__proto__','constructor','prototype'], ['e\u0301','é'], ['汉','字']]
+  for (const keys of fields) for (const value of [Object.fromEntries(keys.map(k => [k, 0])), null, []]) {
+    for (const expected of [keys, keys.toReversed(), [...keys, 'extra'], keys.slice(1)]) {
+      const read = impl => outcome(() => impl.assertExactFields(value, Object.freeze(expected), 'test'))
+      const prior = read(base)
+      for (const impl of variants) assert.deepEqual(read(impl), prior)
+    }
   }
 })
 

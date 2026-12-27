@@ -11,6 +11,40 @@ function replace(text, expression, change) {
   return text.replace(expression, change)
 }
 
+// Only called on the immediate result of the protocol's JSON.parse(text)
+// with no reviver. The input must already be in canonical scalar order.
+// All other cases, including deep values, go to the original encoder.
+function emxOrderedJson(value, level = 0) {
+  if (level > 48) return false
+  if (value === null || typeof value === 'boolean') return true
+  if (typeof value === 'string') return value.isWellFormed()
+  if (typeof value === 'number') return Number.isSafeInteger(value)
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++)
+      if (!emxOrderedJson(value[i], level + 1)) return false
+    return true
+  }
+  let previous
+  for (const key of Object.keys(value)) {
+    if ((previous !== undefined && previous >= key) || /[\ud800-\udfff]/.test(key))
+      return false
+    previous = key
+    if (!emxOrderedJson(value[key], level + 1)) return false
+  }
+  return true
+}
+
+// Keep only the JSON spelling of bounded field names for this one process.
+function emxQuoteKey(key, cache) {
+  if (!cache || key.length > 64) return JSON.stringify(key) + ':'
+  const hit = cache.get(key)
+  if (hit !== undefined) return hit
+  const text = JSON.stringify(key) + ':'
+  if (cache.size >= 1024) cache.clear()
+  cache.set(key, text)
+  return text
+}
+
 export function readPerformance(source, bundled) {
   // The full CLI input has a separate hash check in package.mjs.
   if (!bundled && createHash('sha256').update(source).digest('hex') !== protocol)
@@ -19,6 +53,8 @@ export function readPerformance(source, bundled) {
     '["emx-advise", "emx-warm", "recall"].includes(process.argv[2])'
   let text = replace(source, /function canonicalStringLength\(value\) \{/g, prior =>
     'const emxLocalRead = ' + cmd + ';\n' +
+    'const emxQuotes = emxLocalRead ? new Map() : null;\n' +
+    emxOrderedJson.toString() + '\n' + emxQuoteKey.toString() + '\n' +
     'const emxInstantCache = emxLocalRead ? new Map() : null;\n' + prior)
 
   // canonicalValue only validates strings. The resulting length is discarded.
@@ -32,6 +68,21 @@ export function readPerformance(source, bundled) {
     /for \(const key of keys\)\s*canonicalStringLength\(key\);\s+keys\.sort\((?:canonical_order_mjs_1\.)?compareCanonicalText\);/g,
     prior => 'if (emxLocalRead && !keys.some(key => /[\\ud800-\\udfff]/.test(key))) keys.sort();\n' +
       '            else {\n                ' + prior + '\n            }')
+  text = replace(text, /text: `\$\{JSON\.stringify\(key\)\}:`/g, 'text: emxQuoteKey(key, emxQuotes)')
+  // Exact fields are common on event reads. Compare using native order only
+  // for simple scalar keys. Every mismatch still uses the pinned checks.
+  text = replace(text,
+    /function assertExactFields\(value, expected, label\) \{[\s\S]{0,480}?const keys = Object\.keys\(value\);/g,
+    prior => prior + '\n' +
+      '        if (emxLocalRead && Array.isArray(expected) && !keys.some(k => /[\\ud800-\\udfff]/.test(k)) &&\n' +
+      '            expected.every(k => typeof k === "string" && !/[\\ud800-\\udfff]/.test(k)) &&\n' +
+      '            keys.sort().join("\\0") === [...expected].sort().join("\\0")) return;')
+  // Exact byte-for-byte equality is mandatory, including the final LF.
+  // Duplicates, reordered numeric keys, escapes and malformed numbers fall
+  // through to the original, preserving its precise rejection reason.
+  text = replace(text, /if \(canonicalJson\(parsed\) !== text\) \{/g, prior =>
+    'if (emxLocalRead && !Object.prototype.toJSON && !Array.prototype.toJSON &&\n' +
+    '        emxOrderedJson(parsed) && JSON.stringify(parsed) + "\\n" === text) return parsed;\n    ' + prior)
   // Pure, immutable BigInt results only. The exact timestamp spelling is the
   // key. No failed validation is cached. Only short-lived CLI readers opt in.
   return replace(text, /function parseStrictInstant\(value\) \{/g, prior =>
