@@ -14,6 +14,10 @@ function localCard(pool, work) {
   if (related.length === 1 && !repeatsWork(related[0], work)) return related[0]
 }
 
+function tagged(card, work) {
+  return card.title?.endsWith(' [' + work.key + ']') && card.title.indexOf('[') === card.title.lastIndexOf('[')
+}
+
 // Preserve the complete ordinary top three. An optional fourth item must
 // already be next in rank, explicitly tagged, and attached to the same
 // winning work/decision pair. It cannot introduce another required link.
@@ -28,8 +32,7 @@ export function relatedNote(pool, ranked, selected, links) {
   const next = links.get(work.ref)
   if (next?.length !== 1 || next[0] !== decision.ref || links.has(fourth.ref) ||
       pool.filter(x => x.kind === 'work' && x.key === work.key).length !== 1) return
-  if (localCard(pool, work) !== fourth ||
-      !fourth.title?.endsWith(' [' + work.key + ']') || fourth.title.indexOf('[') !== fourth.title.lastIndexOf('[')) return
+  if (localCard(pool, work) !== fourth || !tagged(fourth, work)) return
   return fourth.ref
 }
 
@@ -98,6 +101,16 @@ function linkedChoice(evidence, pool, hits, links, slots) {
   const soleWork = !pool.some(c => c.kind === 'work' && c.status === 'valid' && c !== work)
   const strong = first.score >= 0.47 ||
     (first.score >= 0.35 && first.pair_floor >= 0.84 && first.pair_gap >= 0.025)
+  // A summary may match the general topic yet miss the qualifier in its
+  // title. Confirm that the measured heading is the entire work title.
+  // Only an explicit local link to a unique current decision can use it.
+  const task = hits.get(work.ref)
+  const heading = soleWork && next.length === 1 && cardSignal && !first.subject && third &&
+    evidence.length === pool.length && pool.every(c => c.scope !== 'user') &&
+    pool.filter(c => c.kind === 'card').length === 1 && work.title && !work.title.includes('\n') &&
+    work.text?.startsWith(work.title + '\n') && task.heading
+  if (heading && !strong && task.score < .40 && hits.get(decision.ref).score < .30 &&
+      (heading.score < .28 || heading.phrase_margin < -.08)) return
   // A shared subject is a consistency check, never another vote. In
   // particular a general-purpose card cannot rescue a weak topic match.
   if (!strong && first.subject && !supportedSubject(first.subject)) return
@@ -113,6 +126,15 @@ function linkedChoice(evidence, pool, hits, links, slots) {
 
   // Require the complete visible pool. A small shortlist taken from a larger
   // project cannot establish that a weaker work match is uncontested.
+  // Keep the ordinary floor for both leaders. Only an exact, unambiguous
+  // project tag may include a less similar note in the remaining slot.
+  if (heading && heading.score >= .40 && heading.phrase_margin >= .05 &&
+      second.score >= .24 && first.score - third.score >= .05 && contrast(first, 2.5) &&
+      cardSignal.score >= .05 && tagged(card, work) && !links.has(card.ref)) {
+    const refs = [decision.ref, work.ref]
+    if (slots > 2) refs.push(card.ref)
+    return { refs, reason: 'cross_language_heading' }
+  }
   if (!soleWork || next.length !== 1 || !cardSignal || !third ||
       cardSignal.score < 0.10 || evidence.length !== pool.length || pool.some(c => c.scope === 'user')) return
   // Two tightly agreeing leaders can be well separated from every other

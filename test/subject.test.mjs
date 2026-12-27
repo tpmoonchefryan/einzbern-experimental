@@ -214,3 +214,53 @@ test('a complete ranking permits only finite subject statistics and an optional 
     assert.throws(() => validate(bad), /invalid_semantic_evidence/)
   }
 })
+
+test('a distinct heading may support only the linked pair in a complete project pool', () => {
+  const records = pool.map(c => c.ref === work.ref ? { ...c, text: c.title + '\n访客来访时填写登记表' } : c)
+  const values = scores(.33, .24, .09, .08)
+  const [task, decision] = values
+  const heading = { score: .43, phrase_margin: .10 }
+  const votes = [{ ...task, heading }, ...values.slice(1)]
+  const expected = { refs: [active.ref, work.ref, card.ref], reason: 'cross_language_heading' }
+  assert(!choose(values, records))
+  assert.deepEqual(choose(votes, records), expected)
+  assert.deepEqual(choose([{ ...decision, score: .35 }, ...votes.filter(x => x !== decision)], records), expected)
+  assert(!choose(votes, pool))
+  assert(!choose(votes.slice(0, 3), records))
+  assert(!choose(votes, records, new Map()))
+  assert(!choose(votes, records, new Map([[work.ref, [active.ref, extra.ref]]])))
+  assert(!choose(votes, records, graph, 1))
+  assert.deepEqual(choose(votes, records, graph, 2).refs, [active.ref, work.ref])
+  assert(!choose(votes, records, new Map([...graph, [card.ref, [extra.ref]]])))
+  assert(!choose([votes[0], { ...decision, score: .23999 }, ...votes.slice(2)], records))
+  assert(!choose(votes, records.map(r => r.kind === 'card' ? { ...r, title: r.title + ' [OTHER]' } : r)))
+  assert(!choose(votes, records.map(r => r.kind === 'card' ? { ...r, scope: 'user' } : r)))
+  assert(!choose(votes, records.map(r => r.kind === 'card' ? { ...r, title: '无关卡片' } : r)))
+  assert(!choose(votes, records.map(r => r.kind === 'work' ? { ...r, title: '另一主题' } : r)))
+  for (const bad of [{ ...heading, score: .39 }, { ...heading, phrase_margin: .04999 }])
+    assert(!choose([{ ...task, heading: bad }, ...values.slice(1)], records))
+  const possible = scores(.33, .26, .19, .09)
+  assert(choose(possible, records))
+  const contradicted = [{ ...possible[0], heading: { score: .41, phrase_margin: -.09 } }, ...possible.slice(1)]
+  assert(!choose(contradicted, records))
+  assert(choose(contradicted, pool))
+  assert(choose([contradicted[0], { ...decision, score: .31 }, ...contradicted.slice(2)], records))
+})
+
+test('heading contrast carries two bounded numbers on a single leading item', () => {
+  const req = { slot: 'R', trace_id: 't', candidates: pool }
+  const validate = cross_language => validatePrediction(req, {
+    ...req, bundle_id: 'b', elapsed_ms: 1, abstain: true, reason_code: 'NO_TERM_SUPPORT',
+    ranked: pool.map(r => ({ ref: r.ref, revision: '1', score: 1 })), cross_language,
+  }, 'b')
+  const evidence = scores(.34, .25, .13, .08)
+  const heading = { score: .42, phrase_margin: .2 }
+  const at = (k, h) => evidence.map((r, i) => i === k ? { ...r, heading: h } : r)
+  validate(at(0, heading))
+  validate(at(1, heading))
+  for (const x of [null, [], { score: 1 }, { ...heading, score: 1.1 }, { ...heading, score: NaN },
+    { ...heading, text: 'not permitted' }, { ...heading, phrase_margin: -4.1 }, { ...heading, phrase_margin: Infinity }])
+    assert.throws(() => validate(at(0, x)), /invalid_semantic_evidence/)
+  for (const x of [at(2, heading), at(0, heading).slice(0, 3), [at(0, heading)[0], ...at(1, heading).slice(1)],
+    [pair()[0], ...at(1, heading).slice(1)]]) assert.throws(() => validate(x), /invalid_semantic_evidence/)
+})

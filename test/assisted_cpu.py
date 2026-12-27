@@ -122,6 +122,39 @@ class AssistedScores(unittest.TestCase):
         self.assertEqual(semantic.fragments("的时间表", 1), [])
         self.assertEqual(semantic.fragments("one or two", 0), [])
 
+    def test_plain_heading_measurement_is_local_and_never_returns_text(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        worker = semantic.CrossLanguage()
+        title = "Replacing the storage cabinet lock"
+        query = "办公室的柜门锁更换方式"
+        texts = [title + "\nCheck the hardware catalogue", "The selected part number is X275", "File the travel expense report"]
+        records = [{"ref": str(i), "status": "valid", "text": t} for i, t in enumerate(texts)]
+        seen = []
+
+        def encode(inputs):
+            seen.extend(inputs)
+            return np.array([[1., 0.] if t in (texts[0], texts[1], title) else [0., 1.] if t == texts[2]
+                             else [0., 0.] for t in inputs])
+        cache = {}
+        def measure(focus):
+            return worker.evidence(query, np.array([1., 0.]), np.array([.9, .8, .3]),
+                                   records, encode, cache, focus)
+        self.assertFalse(any("heading" in r for r in measure(None)))
+        self.assertFalse(any("heading" in r for r in measure("柜门锁更换方式")))
+        votes = measure(query)
+        self.assertEqual(votes[0]["heading"], dict(score=1., phrase_margin=2.))
+        self.assertNotIn(title, repr(votes))
+        self.assertNotIn(query, repr(votes))
+        self.assertEqual(votes, measure(query))
+        self.assertEqual(seen.count(title), 1)
+        self.assertEqual(seen.count("办公室"), 2)
+        self.assertNotIn("办公室", repr(cache))
+        for line in [title, title + "\n", title + " A123\nSummary", title + "\nLine two\nLine three",
+                     "a b c\nSummary", "word " * 80 + "\nSummary"]:
+            self.assertIsNone(semantic.heading_pair([dict(records[0], text=line), records[1]], 0))
+
     def test_reference_contrast_uses_fixed_anchors_and_current_scope_only(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
         semantic = importlib.util.module_from_spec(spec)

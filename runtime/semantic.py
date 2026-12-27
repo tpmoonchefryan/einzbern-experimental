@@ -78,6 +78,19 @@ def fragments(text, side):
     return [text[tokens[round(len(tokens) * i / 4)].start():].strip(" .?!") for i in (1, 2, 3)]
 
 
+def heading_pair(rows, side):
+    """Recognize a single short, plain heading next to a one-line record."""
+    if len(rows) != 2 or sum(t["text"].count("\n") for t in rows) != 1:
+        return None
+    row = next(t for t in rows if "\n" in t["text"])
+    title, summary = row["text"].split("\n")
+    plain = r"[\u3400-\u4dbf\u4e00-\u9fff，。、 ]+" if side else r"[A-Za-z .,!?'-]+"
+    if (not summary.strip() or len(row["text"]) > 384 or len(title) > 160 or
+            not re.fullmatch(plain, title) or language(title) != side):
+        return None
+    return row["ref"], title
+
+
 class CrossLanguage:
     """Re-encode at most twelve visible candidates as queries for a symmetric comparison."""
 
@@ -180,4 +193,18 @@ class CrossLanguage:
                                                 shared, encode)
                     if margin is not None:
                         result[0]["subject"]["phrase_margin"] = margin
+            elif (focus and focus == text and len(focus) <= 160 and result[0]["score"] >= .24 and
+                  result[1]["score"] >= .20 and result[0]["score"] - result[2]["score"] >= .05):
+                heading = heading_pair([candidates[i] for i in pair], target)
+                if heading:
+                    ref, title = heading
+                    key = ("heading", ref)
+                    if key not in cache:
+                        cache[key] = unit(encode([title])[0] - self.means[target])
+                    vector = cache[key]
+                    margin = self.phrase_margin(focus, title, source, centered, vector, encode)
+                    if margin is not None:
+                        item = next(row for row in result[:2] if row["ref"] == ref)
+                        item["heading"] = {"score": round(float(vector @ centered), 6),
+                                           "phrase_margin": margin}
         return result
