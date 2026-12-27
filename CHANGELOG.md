@@ -7,6 +7,9 @@
 - Check bilingual work and decision matches against their shared subject. Recheck single-topic queries only with agreement on the original ranked record or verified pair.
 - Bound SQLite contention on local vector indexes, report separate index failures and re-prime idle workers on a full warm. No automatic retry for corrupt cache rows.
 - Reject changed Linux file identities and restart an inventory after safe local replacement. Retain mandatory mount, ownership, file type and link checks.
+- Compare competing linked work items by role, check the title separately from the summary and allow a fourth-ranked tagged project note in a free slot.
+- Reduce repeated encoding and timestamp parsing during verified CLI reads. Measure W command, batch and same-draft recheck times separately.
+- Include the affected worker and operation in opt-in index diagnostics for warmup, recall and advice. Persistent event collection remains off by default.
 
 ## 6.0.0-experimental.4 (development)
 

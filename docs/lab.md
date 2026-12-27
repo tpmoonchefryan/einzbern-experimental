@@ -51,6 +51,7 @@ node eval/advisory-load.mjs "$archive" "$digest" "$models" 3 "" W
 ```sh
 EMX_LOAD_DRAFTS=unique EMX_LOAD_LEVELS=24,32,48 EMX_LOAD_RECHECK=1 node eval/advisory-paired.mjs \
   "$old" "$old_digest" "$new" "$new_digest" "$models" "$out" 8 "$old_installer" "$new_installer"
+node eval/advisory-timing.mjs "$out"
 ```
 
 设置 EMX_LOAD_COLD=1 会在每组预热后先替代一次决定，使源快照失效。它不模拟操作系统冷启动。EMX_LOAD_BANK 指定最多 8192 条无关合成决定。EMX_LOAD_KIND 可取 mixed、minutes 或 card。EMX_LOAD_WRITES 控制变更组在同一库依次提交多少次替代决定，EMX_LOAD_WRITE_DELAY 是拉起该批客户端后首次提交的延迟毫秒数。不是每个请求都会经历整串写入。独立统计变更组与稳定组，不将跨越写入的观测记作唯一库头验证。写入确认后发起额外读回。失败、误返、无效引用和已知库头以外的响应都要保留。
@@ -83,6 +84,22 @@ node eval/sealed-replay.mjs --sealed "$exported" --run "$run_id" \
 ```
 
 按失败 D 案例编号升序分批，省略 offset 和 limit 可覆盖完整失败集合。保留两侧的首次与后续召回、实际交付、读回、预热、两类 W、退出状态和违规。每个 W 前后分别读取权威库头。独立核验要求前后同头、返回头和诊断头都匹配。技术中断计入 incomplete，结束时返回 2。localPassed 沿用 v2 评分，配对改善另要求 fullyVerified，二者分别报告。该工具使用确定性 local-precheck 执行器，无法还原 GPU 代理、原始库增长轨迹或并发时序。不得覆盖正式判分或把结果计入正式分母。
+
+### 读回与重试的统计口径
+
+`timing.json` 将三个分母分开。`commands` 每次首次建议命令记一次，包含命令自身的重试。`bracket` 与 `includingRecheck` 每批只记一次，后者包括仅对同一草稿执行的复核。`draftWeightedBracket` 和 `draftWeightedIncludingRecheck` 按每批草稿数加权，对应 `summary.json` 中的兼容字段 `burstReadbackP95` 和 `burstWithRecheckP95`。各批命令 P95 的差使用 `commandP95ByBurst.deltaMs`，两版的整批耗时差使用 `includingRecheck.deltaMs`。改变并发数时两种分位数可能不同。
+
+在独立的合成设备上，`node eval/index-installed.mjs "$new" "$new_digest" "$models" "$new_installer" --direct` 可验证两类 W 草稿遇到短锁、长锁、持续锁和损坏向量时的响应。故障注入只作用于新建临时库中的向量缓存，脚本独立核对库头与关闭诊断后的输出。去掉 `--direct` 测试三路预热。
+
+### 中英工单与相邻主题
+
+`eval/operational-recall.mjs` 用同一版模型分别在两个已校验的本机引擎目录执行。每份输入包含 16 对相邻主题，覆盖两个语言方向和两种问法。`development` 用于开发，`validation` 和 `application` 分开报告。`full` 每次只提供单个主题。`competition` 同时提供相邻两题并交换候选顺序，要求两种顺序都命中工单与现行决定，任一顺序误推即计一次。记录合并后的独立题数及顺序造成的差异。`without-card`、`without-summary`、`unlinked` 各去掉一类证据。脚本测量引擎组装，不覆盖 CLI 输出和宿主采用。
+
+```sh
+node eval/operational-recall.mjs "$old_root" "$model_config" development competition > "$out/before.json"
+node eval/operational-recall.mjs "$new_root" "$model_config" development competition > "$out/after.json"
+python3 -IB eval/operational-deltas.py "$out/before.json" "$out/after.json"
+```
 
 ### 中断段的诊断复放
 
