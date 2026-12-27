@@ -3,7 +3,7 @@ import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
 import { challengeFor, comparisonLinks, comparisonTitle, comparisonVerdict, currentComparison,
-  fragmentOnly, leadingGroup, relatedNote, semanticChoice, unsupportedTerm } from './semantic.mjs'
+  fragmentOnly, leadingGroup, relatedNote, scopedFragmentChoice, semanticChoice, unsupportedTerm } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -81,6 +81,8 @@ export async function decide(generation, runtime, req, start = performance.now()
     let recovery = semanticChoice(evidence, pool, hard.links, n)
     const exhaustive = groups ? prediction.group_scores : compare ? evidence : undefined
     let current = !recovery && exhaustive ? currentComparison(exhaustive, generation, hard, n, groups || undefined) : undefined
+    if (!recovery && !current && !retry && compare)
+      current = scopedFragmentChoice(evidence, generation, hard, n)
     let refocused = false
     if (!fragmentOnly(evidence) && !recovery && !retry) {
       const ordinary = retrievalSubject(query, evidence, pool)
@@ -145,7 +147,8 @@ export async function decide(generation, runtime, req, start = performance.now()
     }
     if (recovery) {
       chosen = recovery.refs
-      focus = refocused ? 'cross_language_group_subject' : recovery.reason
+      focus = refocused ? 'cross_language_group_subject'
+        : recovery.scopedSubject ? 'cross_language_scoped_subject' : recovery.reason
     }
   }
   let response

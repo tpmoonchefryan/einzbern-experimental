@@ -234,6 +234,27 @@ export function semanticChoice(evidence, pool, links, slots) {
   }
 }
 
+// Only a phrase shared by two different work records can be scoped out.
+// The strong original leader must also win the ordinary group comparison.
+// Preserve its reason: close supporting roles require stricter title proof.
+export function scopedFragmentChoice(evidence, generation, hard, slots) {
+  const { eligible } = generation
+  if (slots < 2 || !fragmentOnly(evidence) || evidence.length !== eligible.length ||
+      eligible.length > 12 || !Number.isFinite(evidence[0].subject.phrase_margin)) return
+  const [first, second] = evidence
+  const links = comparisonLinks(generation, hard)
+  const current = links?.get(first.ref)
+  if (current?.length !== 1 || !second || first.ref === second.ref || !links.has(second.ref)) return
+
+  const { phrase_margin, ...subject } = first.subject
+  const local = [{ ...first, subject }, ...evidence.slice(1)]
+  const strong = semanticChoice(local, eligible, new Map(), 1)
+  if (strong?.reason !== 'cross_language' || strong.refs[0] !== first.ref) return
+  const pair = currentComparison(local, generation, hard, 2, links)
+  if (pair?.refs.length !== 2 || pair.refs[0] !== current[0] || pair.refs[1] !== first.ref) return
+  return { ...pair, scopedSubject:true }
+}
+
 // Establish eligibility before requesting more than the initial 12 scores.
 // Only the engine can identify the target clause. No relationship or
 // authority is inferred from an embedding, and no new pin is created.
