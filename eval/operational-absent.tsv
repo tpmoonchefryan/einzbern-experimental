@@ -1,0 +1,49 @@
+scope	zh	en
+action	博物馆夜场门票的实名核验	identity checks for evening admission tickets at the museum
+action	出租自行车车灯的回收	recycling lamps from rental bicycles
+action	湿地鸟类迁徙的观测人数限制	group size limits while watching bird migration in the wetlands
+action	剧院演出字幕的翻译	translation of subtitles for theater performances
+action	办公楼雨水回收箱的拆除	removal of rainwater collection tanks at the office building
+action	档案照片的拍摄人编目	cataloging the photographer of archival photographs
+action	火车站行李寄存柜的清洁	cleaning storage lockers at the train station
+action	印刷车间纸张的防潮储存	moisture control for paper storage in the print workshop
+action	公园长椅捐赠者的退款	refunds for donors of park benches
+action	工作室录音文件的加密标准	encryption standards for audio files recorded in the studio
+action	共享厨房餐具的消毒	sanitizing dishes in the shared kitchen
+action	露天市集摊位的用电登记	registering electricity use by stalls at the outdoor market
+action	货运码头空箱的清洗	washing empty containers at the freight terminal
+action	校园志愿者工时的保存期限	retention period for hours logged by campus volunteers
+action	陶艺教室成品的保险	insurance for finished pieces from the pottery class
+action	山地步道里程牌的安装高度	mounting height for distance markers along mountain trails
+entity	音乐会夜场门票的退费	refunds for evening concert tickets
+entity	出租皮划艇桨的更换	replacement of paddles for rental kayaks
+entity	山谷流星雨的观测时段	observation times for meteor showers in the valley
+entity	纪录片字幕的校对	proofreading subtitles for documentary films
+entity	图书馆饮水机的清洗	cleaning water dispensers at the library
+entity	新闻影片拍摄地点编目	cataloging the filming locations of newsreels
+entity	机场行李寄存柜的计价	pricing of luggage lockers at the airport
+entity	面包作坊面粉的批次追踪	batch tracking of flour in the bakery
+entity	体育场座椅捐赠者的署名	crediting donors of stadium seats
+entity	卫星图像文件的命名标准	file naming standards for satellite images
+entity	露营营地帐篷的借用	borrowing tents at the campsite
+entity	停车场车位的分配	allocation of spaces in a parking lot
+entity	铁路仓库空箱的堆放	stacking empty containers at the railway depot
+entity	果园采摘员工时的核对	checking hours logged by orchard pickers
+entity	美术教室成品的展示	displaying finished works from the art class
+entity	高速公路里程牌的间隔	spacing of distance markers along the highway
+unrelated	城市渡轮新增靠岸站点	new stops on the city ferry route
+unrelated	儿童读书会绘本共读顺序	reading order for picture books in the children's book club
+unrelated	咖啡店磨豆机的保养周期	maintenance schedule for coffee grinders in the cafe
+unrelated	社区菜园每周浇水轮班表	weekly watering shifts in the community garden
+unrelated	太阳能板的午间发电统计	statistics on midday electricity production from solar panels
+unrelated	民宿入住时的钥匙交接	key handover at the guest house reception
+unrelated	体育比赛的计时裁判安排	assignment of timekeepers at a sports competition
+unrelated	古代钱币展厅的灯光亮度	lighting levels in the ancient coins gallery
+unrelated	新员工电脑的领取地点	collection point for company computers for new employees
+unrelated	社区乐团的排练时间表	rehearsal schedule for the community orchestra
+unrelated	连锁酒店选址时的客流预测	predicting visitor traffic for potential hotel locations
+unrelated	杂志封面插画的审稿流程	reviewing cover illustrations for a magazine
+unrelated	露台花卉过冬的搬运安排	moving patio plants indoors for winter
+unrelated	本地气象站温度计的校准	calibration of thermometers at the local weather station
+unrelated	会议室投票器的电池回收	recycling batteries from the meeting room voting devices
+unrelated	动画短片镜头清单的归档	archiving shot lists for animated shorts

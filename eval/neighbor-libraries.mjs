@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Matched, isolated Chinese/English project queries, no live trials.
-// node eval/neighbor-libraries.mjs <emx root> <model config> <split> <condition>
+// node eval/neighbor-libraries.mjs <emx root> <model config> <split> <condition> [--absent]
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const [src, cfg, split, condition] = process.argv.slice(2)
+const [src, cfg, split, condition, option] = process.argv.slice(2)
 assert(['development', 'validation', 'application', 'transfer'].includes(split))
 assert(['linked', 'mixed', 'personal', 'direct', 'unlinked', 'unmarked', 'small-budget'].includes(condition))
+assert(option === undefined || (option === '--absent' && split === 'development' && ['linked', 'direct'].includes(condition)))
 const load = file => import(pathToFileURL(resolve(src, file)))
 const { prepare } = await load('engine/generation.mjs')
 const { assemble } = await load('engine/library.mjs')
@@ -66,6 +67,20 @@ function entry(i, lang, projectId) {
     previous, auxiliary: misc + '#D1' }
 }
 
+// Extra independent questions change the requested operation or entity
+// while keeping one side of the original subject. Never feed labels to R.
+const absent = option === '--absent' && readFileSync(join(import.meta.dirname, 'operational-absent.tsv'))
+const questions = absent && absent.toString('utf8').trim().split('\n').slice(1).map(line => line.split('\t'))
+if (absent) {
+  assert.equal(questions.length, 48)
+  assert(questions.every(([kind, zh, en, other], i) =>
+    kind === ['action', 'entity', 'unrelated'][Math.floor(i / 16)] && zh && en && !other))
+  for (const j of [0, 1]) {
+    const all = new Set([...questions.map(r => r[j + 1]), ...data.map(r => r[j])])
+    assert.equal(all.size, 80)
+  }
+}
+
 const { run, python } = JSON.parse(readFileSync(cfg))
 const model = new Resident(run, { python, timeoutMs: 180000 })
 const records = []
@@ -86,7 +101,42 @@ async function evaluate(dir, sample, reversed) {
     assert(!g.hits.has(item.previous))
     assert(item.refs.every(ref => g.hits.has(ref)))
   }
-  for (const regime of ['present', 'neighbor', 'distant']) for (const q of sample[regime] ?? []) {
+  async function trial(regime, q, probeLang, style, query) {
+    const { result, response, trace } = await decide(g, model, {
+      slot: 'R', query, at: new Date().toISOString(), limit: 8 })
+    const { refs, bytes } = result
+    assert(!trace.mandatory.length)
+    assert(bytes <= budget && refs.length <= 8 && refs.every(r => g.hits.has(r)))
+    assert.equal(response.context.length, refs.length)
+    assert.equal(Buffer.byteLength(response.context.join('\n')), bytes)
+    assert.equal(new Set(refs).size, refs.length)
+    const code = ref => {
+      const s = sets.find(item => item.refs.includes(ref) || item.auxiliary === ref)
+      return s.i * 4 + (s.auxiliary === ref ? 3 : s.refs.indexOf(ref))
+    }
+    const ids = refs.map(code)
+    if (!['direct', 'unlinked'].includes(condition)) {
+      for (const s of sets) if (refs.includes(s.refs[0])) assert(refs.includes(s.refs[1]))
+    }
+    // Group labels exist only downstream of the serving path. No text is exported.
+    const scores = absent ? trace.model.group_scores ?? trace.model.cross_language : trace.model.cross_language
+    const evidence = condition === 'linked' && split === 'development' && !reversed ?
+      (scores ?? []).map(({ ref, ...item }) => [code(ref), item]) : undefined
+    records.push({ dir: probeLang ? 'en-zh' : 'zh-en', size, reversed, regime, q, style, ids, bytes,
+      ...(absent ? { first: docs[0], related: ['action', 'entity'].includes(regime) && docs.includes(2 * (q % 16)) } : {}),
+      reason: trace.model.selection, selected: trace.model.selected.length, evidence })
+  }
+
+  if (absent) {
+    for (const [q, [regime, zh, en]] of questions.entries()) {
+      const text = lang ? zh : en
+      const prompts = { topic: text,
+        wrapped: lang ? '请查一下之前关于' + text + '的决定。' : 'What was previously agreed about ' + text + '?',
+        instructions: lang ? '我需要准备' + text + '的交接材料。' : 'Prepare a handoff on ' + text + '.' }
+      for (const [style, query] of Object.entries(prompts)) await trial(regime, q, 1 - lang, style, query)
+    }
+  }
+  for (const regime of absent ? ['present'] : ['present', 'neighbor', 'distant']) for (const q of sample[regime] ?? []) {
     const own = sets.find(s => s.i === q)
     assert.equal(!!own, regime === 'present')
     assert.equal(sets.some(s => s.i === (q ^ 1)), regime !== 'distant')
@@ -94,35 +144,16 @@ async function evaluate(dir, sample, reversed) {
     const question = data[q][probeLang]
     const prompts = { topic: question, conversational: data[q][probeLang + 6],
       wrapped: probeLang ? 'What was previously agreed about ' + question + '?' : '请查一下之前关于' + question + '的决定。' }
-    for (const [style, query] of Object.entries(prompts)) {
-      const { result, response, trace } = await decide(g, model, {
-        slot: 'R', query, at: new Date().toISOString(), limit: 8 })
-      const { refs, bytes } = result
-      assert(!trace.mandatory.length)
-      assert(bytes <= budget && refs.length <= 8 && refs.every(r => g.hits.has(r)))
-      assert.equal(response.context.length, refs.length)
-      assert.equal(Buffer.byteLength(response.context.join('\n')), bytes)
-      assert.equal(new Set(refs).size, refs.length)
-      const code = ref => {
-        const s = sets.find(item => item.refs.includes(ref) || item.auxiliary === ref)
-        return s.i * 4 + (s.auxiliary === ref ? 3 : s.refs.indexOf(ref))
-      }
-      const ids = refs.map(code)
-      if (!['direct', 'unlinked'].includes(condition)) {
-        for (const s of sets) if (refs.includes(s.refs[0])) assert(refs.includes(s.refs[1]))
-      }
-      // Group labels exist only downstream of the serving path. No text is exported.
-      const evidence = condition === 'linked' && split === 'development' && !reversed ?
-        (trace.model.cross_language ?? []).map(({ ref, ...item }) => [code(ref), item]) : undefined
-      records.push({ dir: probeLang ? 'en-zh' : 'zh-en', size, reversed, regime, q, style, ids, bytes,
-        reason: trace.model.selection, selected: trace.model.selected.length, evidence })
-    }
+    for (const [style, query] of Object.entries(prompts)) await trial(regime, q, probeLang, style, query)
   }
 }
 
 try {
-  for (const dir of ['zh-en', 'en-zh']) for (const sample of tests)
-    for (const reversed of [false, true]) await evaluate(dir, sample, reversed)
-  assert.equal(records.length, 3456)
-  console.log(JSON.stringify({ source: sha(source), split, condition, budget, records }))
+  for (const dir of ['zh-en', 'en-zh']) for (const sample of tests) {
+    if (absent && !sample.present) continue
+    for (const reversed of absent ? [false] : [false, true]) await evaluate(dir, sample, reversed)
+  }
+  assert.equal(records.length, absent ? 6912 : 3456)
+  console.log(JSON.stringify({ source: sha(source), split, condition, budget,
+    ...(absent ? { absent: sha(absent) } : {}), records }))
 } finally { model.close() }
