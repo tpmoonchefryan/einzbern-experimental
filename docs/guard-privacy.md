@@ -43,7 +43,7 @@ node "$engine" emx-telemetry status
 
 | 字段 | 计量范围 |
 |---|---|
-| `responses`、`bytes` | 返回次数和 JSON 的 UTF-8 字节数，不含行尾换行 |
+| `responses`、`bytes` | 返回次数和 CLI 输出的 UTF-8 字节数，包含规范 JSON 自带的行尾换行 |
 | `requested`、`received` | 请求和实际返回的引用位置数，保留重复项和失败行 |
 | `cards`、`work` | 正文摘要相符的卡片数和标识相符的工单数 |
 | `current`、`obsolete` | 读到的有效和失效决定条数。指定编号时只计对应决定，整份纪要计返回的所有决定 |

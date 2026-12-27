@@ -41,7 +41,7 @@ async function exercise(base) {
       { ...refs[1], ok:true, record:{ id:card, body, bodySha256:createHash('sha256').update(body).digest('hex') } },
       { ...refs[2], ok:false, reasonCode:'UNAVAILABLE' },
     ] }
-  const json = JSON.stringify(reply)
+  const json = JSON.stringify(reply) + '\n'
   const params = [refs, reply, json]
   check.equal(beginReference(), undefined)
   process.env.EMX_DIAGNOSTIC = '1'
