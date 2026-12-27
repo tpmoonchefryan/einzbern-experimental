@@ -15,7 +15,7 @@ export function readPerformance(source, bundled) {
   // The full CLI input has a separate hash check in package.mjs.
   if (!bundled && createHash('sha256').update(source).digest('hex') !== protocol)
     throw Error('unverified protocol reader')
-  const cmd = bundled ? 'process.argv[2] === "rule-list"' :
+  const cmd = bundled ? '["rule-list", "recall-read"].includes(process.argv[2])' :
     '["emx-advise", "emx-warm", "recall"].includes(process.argv[2])'
   let text = replace(source, /function canonicalStringLength\(value\) \{/g, prior =>
     'const emxLocalRead = ' + cmd + ';\n' +

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { readPerformance } from './reader-performance.mjs'
+import { referenceReader } from './reference-reader.mjs'
 import { createHash } from 'node:crypto'
 import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempDisposableSync, lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -245,7 +246,7 @@ for (const [name, pin] of Object.entries(pins)) {
       'engineVersion: version,\n        engineCommit: null,')
     text = replaceOnce(text, 'if (!first.entries.some((entry) => entry.path === "scripts/einzbern.mjs"))',
       'if (!["scripts/einzbern.mjs", "scripts/einzbern-core.mjs"].every(path => first.entries.some(entry => entry.path === path)))')
-    writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), readPerformance(text, true), { flag: 'wx' })
+    writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), readPerformance(referenceReader(text), true), { flag: 'wx' })
     text = readFileSync(join(base, 'scripts/entry.mjs'), 'utf8')
   }
   writeFileSync(path, text)
