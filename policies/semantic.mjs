@@ -279,6 +279,25 @@ export function currentComparison(evidence, generation, hard, slots, groups) {
   return linkedComparison(evidence, eligible, hits, links, slots, true)
 }
 
+// A high score on an existing recovery can still reflect just one side
+// of a phrase. Only veto when the full pool was scored in the other
+// language and the proposed work or clause has one unambiguous heading.
+export function challengeFor(choice, evidence, generation, hard, groups) {
+  if (!choice) return
+  if (['cross_language_comparison', 'cross_language_current', 'cross_language_headings'].includes(choice.reason))
+    return { work:choice.refs[1], required:true }
+  if (!['cross_language', 'cross_language_linked'].includes(choice.reason) ||
+      evidence?.length !== generation.eligible.length) return
+  const links = groups ?? comparisonLinks(generation, hard)
+  if (!links) return
+  for (const [work, [current]] of links) {
+    if (choice.refs[0] !== work && choice.refs[0] !== current) continue
+    if (choice.reason === 'cross_language_linked' &&
+        (choice.refs[0] !== current || choice.refs[1] !== work)) return
+    return { work, required:false }
+  }
+}
+
 export function confirmedComparison(choice, title, proof) {
   if (!Number.isFinite(proof?.margin) || proof.margin < .025 || proof.margin > 2.000002) return false
   if (choice.reason !== 'cross_language_headings') return true

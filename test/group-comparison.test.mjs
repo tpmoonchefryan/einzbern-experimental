@@ -44,7 +44,7 @@ async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = 
     const initial = measurement(records)
     const evidence = change(initial)
     return { abstain:true, reason_code:'NO_TERM_SUPPORT', ranked:initial,
-      cross_language:(complete ? initial : evidence).slice(0, 12), ...(complete ? { group_scores:evidence } : {}) }
+      cross_language:(evidence ?? initial).slice(0, 12), ...(complete ? { group_scores:evidence } : {}) }
   } }
   const result = await decide(gen, runner, { slot:'R', query:prompt, limit })
   return { invoked, ...result }
@@ -80,6 +80,36 @@ test('one independent veto for the chosen pair, never for a pin or the next grou
     const hidden = pool.map(x => x.ref === work ? { ...x, text:'unrelated title' } : x)
     assert.deepEqual((await trial(hidden, { verify })).result.refs, [])
     assert.equal(calls.length, 1)
+  }
+})
+
+test('a fragment advantage can veto a strong work or decision, without electing a different group', async () => {
+  for (const linked of [true, false]) for (const size of [2, 8]) for (const winner of [work, current]) {
+    const pool = rows(size, linked)
+    const change = hits => hits.map(x => x.ref === winner ? { ...x, score:.52 } : x)
+      .sort((a, b) => b.score - a.score)
+    const seen = []
+    for (const margin of [-.01, -.12, -.009999, 0, .02, null]) {
+      const compare = (subject, title, others) => {
+        seen.push(title)
+        assert.equal(subject, query)
+        assert.deepEqual(others, [])
+        return margin === null ? null : { score:.35, margin, others:[] }
+      }
+      const answer = await trial(pool, { change, compare })
+      if (margin !== null && margin <= -.01) {
+        assert.deepEqual(answer.result.refs, [])
+        assert.equal(answer.trace.model.selection, 'cross_language_fragment')
+      } else {
+        assert.deepEqual(answer.result.refs, linked ? [current, work, note] : [winner])
+        assert.equal(answer.trace.model.selection, linked ? 'cross_language_linked' : 'cross_language')
+      }
+    }
+    assert.deepEqual(seen, Array(6).fill('确认来访登记要求'))
+    // Strong results keep their original behavior without a complete graph.
+    const untagged = pool.map(row => row.ref === 'knowledge:1' ? { ...row, title:'另有用途' } : row)
+    const keep = await trial(untagged, { change, compare:() => assert.fail('no matching graph') })
+    assert.deepEqual(keep.result.refs, linked ? [current, work, note] : [winner])
   }
 })
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { comparisonLinks, comparisonTitle, confirmedComparison, currentComparison,
+import { challengeFor, comparisonLinks, comparisonTitle, confirmedComparison, currentComparison,
   fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
@@ -89,8 +89,9 @@ export async function decide(generation, runtime, req, start = performance.now()
         retry = { abstain: next.abstain, elapsed_ms: next.elapsed_ms, mode: 'subject' }
       }
     }
-    if (!recovery && (compare || groups)) {
-      const current = currentComparison(groups ? prediction.group_scores : evidence, generation, hard, n, groups || undefined)
+    const exhaustive = groups ? prediction.group_scores : compare ? evidence : undefined
+    if (!recovery && exhaustive) {
+      const current = currentComparison(exhaustive, generation, hard, n, groups || undefined)
       if (current) {
         // Both items must fit before proposing the optional pair. The final
         // delivery below always runs the original mandatory-link checks.
@@ -98,18 +99,19 @@ export async function decide(generation, runtime, req, start = performance.now()
         if (current.refs.slice(0, 2).every(ref => packed.refs.includes(ref))) recovery = current
       }
     }
-    if (['cross_language_comparison', 'cross_language_current', 'cross_language_headings'].includes(recovery?.reason)) {
-      // A winning group may merely share the object or operation. Require
-      // the full query subject and the full visible heading to beat their
-      // respective parts by the same margin as the competing group roles.
+    const challenge = challengeFor(recovery, exhaustive, generation, hard, groups || undefined)
+    if (challenge) {
+      // A new group requires positive evidence. An existing high-score
+      // result only loses eligibility on a measured fragment advantage.
       const subject = querySubject(query) ?? query
-      const title = comparisonTitle(pool, recovery.refs[1])
+      const title = comparisonTitle(pool, challenge.work)
       requireValue(generation.valid(), 'snapshot_changed')
       const proof = title && subject && subject.length <= 160 && query.includes(subject)
         ? await runtime.comparisonEvidence?.(subject, title, recovery.alternatives ?? [], execution) : null
-      if (!confirmedComparison(recovery, title, proof)) {
+      if (challenge.required ? !confirmedComparison(recovery, title, proof)
+        : Number.isFinite(proof?.margin) && proof.margin <= -.01) {
         recovery = undefined
-        focus = 'cross_language_unconfirmed'
+        focus = challenge.required ? 'cross_language_unconfirmed' : 'cross_language_fragment'
       }
     }
     if (recovery) {
