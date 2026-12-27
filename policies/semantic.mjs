@@ -279,6 +279,27 @@ export function currentComparison(evidence, generation, hard, slots, groups) {
   return linkedComparison(evidence, eligible, hits, links, slots, true)
 }
 
+// A request like "look up our decision about …" may dilute a heading score.
+// Before removing that clause, identify a unique pair in the original request.
+// Neither a stronger focused score nor a note can override a competing leader.
+export function leadingGroup(evidence, generation, hard, slots, groups) {
+  const first = evidence?.[0]
+  if (slots < 2 || !first || fragmentOnly(evidence) || first.score < .22 ||
+      !contrast(first, 2.5, .05) || evidence.length !== generation.eligible.length) return
+  const links = groups ?? comparisonLinks(generation, hard)
+  if (!links) return
+  const hits = new Map(evidence.map(row => [row.ref, row.score]))
+  if (hits.size !== generation.eligible.length || !generation.eligible.every(x => hits.has(x.ref))) return
+  for (const [work, [decision]] of links) {
+    if (first.ref !== work && first.ref !== decision) continue
+    if (hits.get(work) < .20 || hits.get(decision) < .16) return
+    if (generation.eligible.some(r =>
+      (r.kind === 'work' && r.ref !== work && hits.get(r.ref) >= hits.get(work)) ||
+      (r.kind === 'minutes' && r.ref !== decision && hits.get(r.ref) >= hits.get(decision)))) return
+    return { work, decision, links }
+  }
+}
+
 // A high score on an existing recovery can still reflect just one side
 // of a phrase. Only veto when the full pool was scored in the other
 // language and the proposed work or clause has one unambiguous heading.

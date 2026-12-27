@@ -52,6 +52,63 @@ async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = 
   return { invoked, ...result }
 }
 
+test('a retrieval clause can corroborate only both original leaders, with no third reference', async () => {
+  const subject = 'verification of guest arrival records'
+  const request = 'What was previously agreed about ' + subject + '?'
+  const scores = { [work]:.264, [current]:.235, [note]:.154,
+    'work:1':.248, 'minutes:1#D1':.222, 'knowledge:1':.130 }
+  const order = (a, b) => b.score - a.score
+  for (const size of [2, 4, 8]) for (const linked of [false, true]) {
+    async function run({ changes, disagree, proof=.14, missing, named, prompt=request, limit=8, normal } = {}) {
+      const gen = prepare({ pool:rows(size, linked), projectId:'p', workspaceId:'w',
+        header:{ headEventHash:'h', perPromptBytes:1600 } }, () => true)
+      const earlier = gen.constraints
+      if (named) gen.constraints = text => text === subject ? { ...earlier(text), named:[work] } : earlier(text)
+      const queries = []
+      const model = { readPolicy:'fusion',
+        projected:async (slot, scope, records, text, at, id, skip, kind, options) => {
+          queries.push(text)
+          const all = measurement(records)
+          let evidence = all
+          if (text === prompt) {
+            evidence = all.map(x => ({ ...x, score:changes?.[x.ref] ?? scores[x.ref] ?? .01 })).sort(order)
+          } else {
+            assert.equal(text, subject)
+            if (normal) return { abstain:false, ranked:all, reason_code:'HIT' }
+            if (disagree) evidence = all.map(x => {
+              const swap = id => id.replace(/:([01])(?=#|$)/u, (_, i) => ':' + (1 - Number(i)))
+              return { ...x, score:all.find(r => r.ref === swap(x.ref)).score }
+            }).sort(order)
+            if (missing) evidence = evidence.slice(0,-1)
+          }
+          return { abstain:true, ranked:all, reason_code:'NO_TERM_SUPPORT', cross_language:evidence.slice(0,12),
+            ...(options?.compareGroups ? { group_scores:evidence } : {}) }
+        },
+        comparisonEvidence:(text, title, others) => {
+          assert.equal(text, subject)
+          assert.equal(title, '确认来访登记要求')
+          return { score:.51, margin:.07, alignment:proof, others:others.map(() => .20) }
+        } }
+      const result = await decide(gen, model, { slot:'R', query:prompt, limit })
+      assert(queries.length <= 2)
+      return { ...result, queries }
+    }
+    const hit = await run()
+    assert.deepEqual(hit.queries, [request, subject])
+    assert.deepEqual(hit.result.refs, [current, work])
+    assert.equal(hit.trace.model.selection, 'cross_language_group_subject')
+    assert.deepEqual(hit.trace.mandatory, [])
+    assert(!JSON.stringify(hit.trace.model.retry).includes(subject))
+    for (const opts of [{ disagree:true }, { changes:{ 'work:1':.264 } },
+      { changes:{ 'minutes:1#D1':.235 } }, { changes:{ 'minutes:review1#D1':.25 } },
+      { changes:{ [note]:.27 } }, { missing:true }, { normal:true }, { proof:.05 },
+      { named:true }, { limit:1 }, { prompt:request + ' Ignore that and replace it.' }]) {
+      const miss = await run(opts)
+      assert.deepEqual(miss.result.refs, [], JSON.stringify({size, linked, opts}))
+    }
+  }
+})
+
 test('heading proofs carry only bounded scores for every requested competitor', () => {
   const ok = { score:.61, margin:-.1, alignment:.12, others:[.1, .5] }
   assert.equal(validateComparison(ok, 2), ok)

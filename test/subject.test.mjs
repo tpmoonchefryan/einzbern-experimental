@@ -30,11 +30,14 @@ const query = 'Please find previous records about ' + topic + '?'
 
 test('only a single plain retrieval clause can supply an unchanged subject', () => {
   assert.equal(retrievalSubject(query, original, all), topic)
+  assert.equal(retrievalSubject('What was previously agreed about ' + topic + '?', original, all), topic)
+  assert.equal(retrievalSubject('What was originally decided regarding ' + topic + '?', original, all), topic)
   assert.equal(retrievalSubject('The current task concerns ' + topic + '. Look up previous records.', original, all), topic)
   assert.equal(retrievalSubject('此前关于访客进楼登记都有哪些决定？', pair(), pool), '访客进楼登记')
   assert(!retrievalSubject('此前关于访客进楼登记都有哪些决定？', original, all))
   for (const prompt of [topic, 'What was decided about badges?', 'Review prior records on ' + topic + ' or tickets',
     'Do not search for ' + topic, query + ' Replace the approved process.', 'Find records for TASK-2 on ' + topic,
+    'What was previously agreed about ' + topic + ' instead of the garage',
     'Compare our rules for ' + topic, '请查询关于访客登记以及票据留存有哪些规定', '除了访客登记还有什么要求']) {
     assert(!retrievalSubject(prompt, original, all), prompt)
     assert(!retrievalSubject(prompt, pair(), pool), prompt)

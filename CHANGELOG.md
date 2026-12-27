@@ -15,6 +15,7 @@
 - Distinguish delivery, current body readback and noninteractive command checks in the handoff regression. Accept both spellings of the synthetic global option.
 - Check a close multilingual work and decision pair against every eligible heading. Reject optional high scores explained by a stronger title fragment in a complete, unambiguous group.
 - Contrast the contribution of each English content word with short Chinese spans before accepting an additional multilingual group. Keep all comparisons in memory and outside the retrieval index.
+- Recheck a literal retrieval subject only when the original and focused requests agree on the leading work and decision. Keep the original link and byte limits.
 - Separate decoded event shape checks from the complete stream chain pass for verified local readers. Compare every per-draft observation against both the project and the library.
 - Reduce the startup cost of macOS file availability checks with a system-only metadata probe. Preserve the original offline-file block, system JavaScript fallback and separate full identity checks.
 - Account for completion order, capture time and durable checkpoint commits independently in offline reviews. Check decision states inside the requested minutes.

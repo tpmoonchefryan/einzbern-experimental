@@ -6,7 +6,7 @@ import { fragmentOnly, semanticChoice } from './semantic.mjs'
 // rewrite identifiers or feed a generated translation to the model.
 const words = new Set(('a an the i we you our my would can could please help me to with of in up ' +
   'find look retrieve recall search check summarize show list tell review read locate what have has had was is are were ' +
-  'previous prior earlier present latest current old existing recorded approved ' +
+  'previous previously prior earlier originally present latest current old existing recorded approved ' +
   'task topic request work history notes records entries policy policies decisions decided decide ' +
   'agreement agreed requirements guidance rules information context discussions discussed').split(' '))
 const intent = /\b(find|look|retrieve|recall|search|check|summarize|show|list|tell|review|read|locate|decided|agreed|discussed|task|topic|request)\b/iu

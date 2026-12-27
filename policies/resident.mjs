@@ -3,7 +3,7 @@ import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
 import { challengeFor, comparisonLinks, comparisonTitle, confirmedComparison, currentComparison,
-  fragmentOnly, relatedNote, semanticChoice, unsupportedTerm } from './semantic.mjs'
+  fragmentOnly, leadingGroup, relatedNote, semanticChoice, unsupportedTerm } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -78,26 +78,39 @@ export async function decide(generation, runtime, req, start = performance.now()
       prediction.abstain && prediction.reason_code === 'NO_TERM_SUPPORT') {
     const evidence = prediction.cross_language
     let recovery = semanticChoice(evidence, pool, hard.links, n)
+    const exhaustive = groups ? prediction.group_scores : compare ? evidence : undefined
+    let current = !recovery && exhaustive ? currentComparison(exhaustive, generation, hard, n, groups || undefined) : undefined
+    let refocused = false
     if (!fragmentOnly(evidence) && !recovery && !retry) {
-      const subject = retrievalSubject(query, evidence, pool)
-      if (subject && !generation.constraints(subject).named.length) {
+      const ordinary = retrievalSubject(query, evidence, pool)
+      const literal = !current && exhaustive && querySubject(query)
+      const pair = literal && leadingGroup(exhaustive, generation, hard, n, groups || undefined)
+      const subject = ordinary || (pair && literal)
+      const check = subject && generation.constraints(subject)
+      if (check && !check.named.length && !check.pins.length && !check.unresolved.length) {
         requireValue(generation.valid(), 'snapshot_changed')
+        const job = { check:execution?.check }
         const next = await runtime.projected('R', scope, pool, subject, at, randomUUID(), [], undefined,
-          compare ? { subject } : undefined)
-        if (next.abstain && next.reason_code === 'NO_TERM_SUPPORT')
-          recovery = subjectChoice(evidence, next.cross_language, pool, hard.links, n)
+          compare ? { ...job, subject } : groups && pair ? { ...job, compareGroups:true } : job)
+        if (next.abstain && next.reason_code === 'NO_TERM_SUPPORT') {
+          if (ordinary) recovery = subjectChoice(evidence, next.cross_language, pool, hard.links, n)
+          if (!recovery && pair && subject === literal) {
+            const focused = currentComparison(groups ? next.group_scores : next.cross_language,
+              generation, hard, n, pair.links)
+            if (focused?.refs[0] === pair.decision && focused.refs[1] === pair.work) {
+              current = { ...focused, refs:focused.refs.slice(0, 2) }
+              refocused = true
+            }
+          }
+        }
         retry = { abstain: next.abstain, elapsed_ms: next.elapsed_ms, mode: 'subject' }
       }
     }
-    const exhaustive = groups ? prediction.group_scores : compare ? evidence : undefined
-    if (!recovery && exhaustive) {
-      const current = currentComparison(exhaustive, generation, hard, n, groups || undefined)
-      if (current) {
-        // Both items must fit before proposing the optional pair. The final
-        // delivery below always runs the original mandatory-link checks.
-        const packed = deliver(generation.hits, { pins: [], links: new Map() }, current.refs, header.perPromptBytes, limit)
-        if (current.refs.slice(0, 2).every(ref => packed.refs.includes(ref))) recovery = current
-      }
+    if (!recovery && current) {
+      // Both items must fit before proposing the optional pair. The final
+      // delivery below always runs the original mandatory-link checks.
+      const packed = deliver(generation.hits, { pins: [], links: new Map() }, current.refs, header.perPromptBytes, limit)
+      if (current.refs.slice(0, 2).every(ref => packed.refs.includes(ref))) recovery = current
     }
     const challenge = challengeFor(recovery, exhaustive, generation, hard, groups || undefined)
     if (challenge) {
@@ -120,7 +133,7 @@ export async function decide(generation, runtime, req, start = performance.now()
     }
     if (recovery) {
       chosen = recovery.refs
-      focus = recovery.reason
+      focus = refocused ? 'cross_language_group_subject' : recovery.reason
     }
   }
   let response
