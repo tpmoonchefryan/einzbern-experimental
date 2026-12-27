@@ -78,12 +78,12 @@ test('focused retrieval needs two agreeing rankings and full background evidence
 })
 
 test('competition requires distinct verified groups to agree across all roles', () => {
-  const second = { ...pool[0], ref: 'work:two', key: 'PROJECT-WORK-2', title: '核对离开手续' }
+  const second = { ...pool[0], ref: 'work:two', key: 'PROJECT-WORK-2', title: '确认来访离开要求' }
   const other = { ...pool[1], ref: 'minutes:two#D1' }
   const note = { ...pool[2], ref: 'knowledge:two', title: '离开确认单 [PROJECT-WORK-2]' }
   const visible = [pool[0], second, pool[1], other, pool[2], note, pool[3]]
   const relationships = new Map([...graph, [second.ref, [other.ref]]])
-  const votes = (values = [.41, .37, .34, .28, .20, .18, .12]) =>
+  const votes = (values = [.41, .37, .34, .28, .21, .17, .12]) =>
     values.map((score, i) => ({ ref: visible[i].ref, score, background_peak: .15, background_rms: .09 }))
       .sort((a, b) => b.score - a.score)
   const compare = (r = votes(), p = visible, l = relationships, n = 3) => choose(r, p, l, n)
@@ -92,7 +92,16 @@ test('competition requires distinct verified groups to agree across all roles', 
   assert.deepEqual(compare(votes(), [...visible].reverse()), win)
   assert.deepEqual(compare(votes(), visible, relationships, 2).refs, [active.ref, work.ref])
   assert(!compare(votes(), visible, relationships, 1))
+  const retitle = (a, b) => visible.map((r, i) => i > 1 ? r : { ...r, title: i ? b : a })
+  assert(!compare(votes(), retitle(work.title, '核对离开手续')))
+  assert(!compare(votes(), retitle(work.title, work.title)))
+  assert(!compare(votes(), retitle(work.title, '确认来访登记')))
+  assert(!compare(votes(), retitle('Procedure for bicycle rentals', 'Procedure for chess tournaments')))
+  assert.deepEqual(compare(votes(), retitle('Return shared studio equipment', 'Reserve shared studio equipment')), win)
+  assert(!compare(votes().map((item) => [second.ref, other.ref].includes(item.ref)
+    ? { ...item, background_peak: .40 } : item)))
   for (const values of [
+    [.41, .37, .34, .28, .20, .18, .12],
     [.41, .37, .28, .34, .20, .18, .12], [.41, .37, .34, .28, .18, .20, .12],
     [.41, .39, .34, .32, .20, .18, .12], [.41, .37, .34, .28, .20, .18, .35],
     [.41, .37, .34, .28, .20, .20, .12], [.30, .27, .24, .12, .18, .15, .10],

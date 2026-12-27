@@ -47,6 +47,24 @@ function supportedSubject(item) {
     (item.score >= .28 && contrast(item, 4.5, .15))
 }
 
+// A large lead over an unrelated record is not evidence that the requested
+// item exists. Require comparable titles with a distinguishing term on each
+// side before treating a score gap as a choice between similar operations.
+function rivals(left, right) {
+  function parts(title) {
+    if (!title || title.length > 384) return new Set()
+    const text = title.normalize('NFKC').toLowerCase()
+    const terms = new Set(text.match(/[a-z]{4,}/gu))
+    for (const run of text.match(/[\u3400-\u9fff]{2,}/gu) ?? [])
+      for (let i = 1; i < run.length; i++) terms.add(run.slice(i - 1, i + 1))
+    return terms
+  }
+  const a = parts(left), b = parts(right)
+  let common = 0
+  for (const term of a) if (b.has(term)) common++
+  return common >= 2 && common * 2 > Math.max(a.size, b.size) && common < Math.min(a.size, b.size)
+}
+
 // Several work items may describe related operations. A nearby work title
 // can outrank the matching decision. Compare like roles, using only explicit,
 // non-overlapping links from the engine. An extra, unaccounted card or a
@@ -72,12 +90,14 @@ function linkedComparison(evidence, pool, hits, links, slots) {
   if (!best) return
   const [task, decision, note] = best
   if (task.score < .24 || decision.score < .20 || note.score < .10) return
+  const title = work.find(r => r.ref === task.ref).title
+  if (!groups.some(([candidate, clause], i) => candidate !== task &&
+      (contrast(candidate, 2) || contrast(clause, 2)) && rivals(title, work[i].title))) return
   if (pool.some(r => !used.has(r.ref) && (r.kind !== 'minutes' ||
       hits.get(r.ref).score >= Math.min(task.score, decision.score)))) return
   for (const other of groups) {
     if (best === other) continue
-    if (best.some((item, i) => item.score - other[i].score < .005) ||
-        (task.score + decision.score - other[0].score - other[1].score) / 2 < .025) return
+    if (best.some((item, i) => item.score - other[i].score < .025)) return
   }
   const refs = [decision.ref, task.ref]
   if (slots > 2 && note.score >= .15) refs.push(note.ref)
