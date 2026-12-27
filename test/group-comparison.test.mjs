@@ -34,7 +34,9 @@ function measurement(visible) {
 }
 
 async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = x => x,
-  verify = () => .10, compare = (...args) => ({ margin:verify(...args), score:.41, alignment:.10, others:[] }) } = {}) {
+  verify = () => .10, compare = (...args) => ({
+    margin:verify(...args), score:.41, alignment:.10, others:args[2].map(() => .11),
+  }) } = {}) {
   const gen = prepare({ pool, projectId:'p', workspaceId:'w',
     header:{ headEventHash:'h', perPromptBytes:budget } }, () => true)
   let invoked = false
@@ -85,13 +87,34 @@ test('one independent veto for the chosen pair, never for a pin or the next grou
   }
 })
 
+test('even a decisive win on each role must beat every other isolated title', async () => {
+  for (const linked of [true, false]) for (const size of [2, 8]) {
+    const pool = rows(size, linked)
+    for (const rival of [.45, .399999, .375001, .375, .35]) {
+      let calls = 0
+      const compare = (subject, title, alternatives, execution, floor) => {
+        calls++
+        assert.equal(floor, .025)
+        assert.equal(alternatives.length, size - 1)
+        return { score:.4, alignment:.24, margin:.12,
+          others:alternatives.map((_, i) => i === size - 2 ? rival : .01) }
+      }
+      const answer = await trial(pool, { compare })
+      assert.equal(calls, 1)
+      assert.deepEqual(answer.result.refs, rival <= .375 ? [current, work, note] : [])
+    }
+    const missing = pool.map(row => row.ref === 'work:1' ? { ...row, text:'detached' } : row)
+    assert.deepEqual((await trial(missing, { compare:() => assert.fail('no complete titles') })).result.refs, [])
+  }
+})
+
 test('word alignment cannot choose a group and an unavailable score is not a counterexample', async () => {
   for (const linked of [true, false]) for (const size of [2, 8]) {
     const pool = rows(size, linked)
     const strong = hits => hits.map(x => x.ref === work ? { ...x, score:.52 } : x)
       .sort((a, b) => b.score - a.score)
     for (const alignment of [null, -.1, 0, .099999, .1, .4]) {
-      const compare = () => ({ score:.58, margin:.125, alignment, others:[] })
+      const compare = (subject, title, others) => ({ score:.58, margin:.125, alignment, others:others.map(() => .1) })
       const proposed = await trial(pool, { compare })
       const existing = await trial(pool, { change:strong, compare })
       const legacy = linked ? [current, work, note] : [work]

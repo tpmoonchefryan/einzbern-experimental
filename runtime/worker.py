@@ -398,7 +398,8 @@ def respond(msg, index):
             return cpu.encode_onnx(session(model.query), model.tokenizer,
                                    [model.query_prefix + t for t in texts], min(model.length, 320))
 
-        return cross_language.comparison_evidence(req["subject"], req["heading"], req["alternatives"], encode)
+        return cross_language.comparison_evidence(req["subject"], req["heading"], req["alternatives"], encode,
+                                                  minimum_lead=req.get("minimum_lead"))
     if profile == "timing":
         result = timing(req, msg["scope"])
     else:

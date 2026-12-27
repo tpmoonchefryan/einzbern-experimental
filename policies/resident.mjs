@@ -105,11 +105,13 @@ export async function decide(generation, runtime, req, start = performance.now()
       // result only loses eligibility on measured counterevidence.
       const subject = querySubject(query) ?? query
       const title = comparisonTitle(pool, challenge.work)
+      const others = challenge.alternatives ?? []
       requireValue(generation.valid(), 'snapshot_changed')
-      const proof = title && subject && subject.length <= 160 && query.includes(subject)
-        ? await runtime.comparisonEvidence?.(subject, title, recovery.alternatives ?? [], execution) : null
+      const proof = title && subject && subject.length <= 160 && query.includes(subject) &&
+        others.length <= 20 && others.every(Boolean)
+        ? await runtime.comparisonEvidence?.(subject, title, others, execution, challenge.minimumLead) : null
       const fragment = Number.isFinite(proof?.margin) && proof.margin <= -.01
-      if (challenge.required ? !confirmedComparison(recovery, title, proof)
+      if (challenge.required ? !confirmedComparison(recovery, title, proof, others)
         : fragment || unsupportedTerm(proof)) {
         recovery = undefined
         focus = challenge.required ? 'cross_language_unconfirmed'

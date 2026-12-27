@@ -158,7 +158,7 @@ class CrossLanguage:
         return alignment(english, chinese, unit(variants[:len(words)] - self.means[0]),
                          unit(variants[len(words):] - self.means[1]))
 
-    def comparison_evidence(self, subject, title, alternatives, encode):
+    def comparison_evidence(self, subject, title, alternatives, encode, *, minimum_lead=None):
         """Challenge a proposed pair. The policy alone determines eligibility and links."""
         source = language(subject)
         if (self.means is None or source is None or language(title) != 1 - source or
@@ -176,10 +176,17 @@ class CrossLanguage:
         full = float(a[0] @ b[0])
         rival_start = 1 + len(heading)
         strongest = max(float(np.max(a[1:] @ b[0])), float(np.max(b[1:rival_start] @ a[0])))
-        support = (self.term_alignment(title, subject, b[0], a[0], encode) if source else
-                   self.term_alignment(subject, title, a[0], b[0], encode))
-        return {"score": round(full, 6), "margin": round(full - strongest, 6), "alignment": support,
-                "others": [round(float(v @ a[0]), 6) for v in b[rival_start:]]}
+        others = [round(float(v @ a[0]), 6) for v in b[rival_start:]]
+        score, margin = round(full, 6), round(full - strongest, 6)
+        support = None
+        # A positive floor only applies to a proposed addition. If the first
+        # batch alone cannot satisfy it, omit the expensive second batch.
+        # Return all observed scores. The caller always checks both leads.
+        if minimum_lead is None or (others and margin >= minimum_lead and
+                                    round(score - max(others), 6) >= minimum_lead):
+            support = (self.term_alignment(title, subject, b[0], a[0], encode) if source else
+                       self.term_alignment(subject, title, a[0], b[0], encode))
+        return {"score": score, "margin": margin, "alignment": support, "others": others}
 
     def phrase_margin(self, focus, phrase, source, base, shared, encode):
         target = 1 - source

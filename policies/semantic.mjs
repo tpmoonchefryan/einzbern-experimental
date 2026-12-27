@@ -282,10 +282,15 @@ export function currentComparison(evidence, generation, hard, slots, groups) {
 // A high score on an existing recovery can still reflect just one side
 // of a phrase. Only veto when the full pool was scored in the other
 // language and the proposed work or clause has one unambiguous heading.
+const minimumLead = .025
 export function challengeFor(choice, evidence, generation, hard, groups) {
   if (!choice) return
-  if (['cross_language_comparison', 'cross_language_current', 'cross_language_headings'].includes(choice.reason))
-    return { work:choice.refs[1], required:true }
+  if (['cross_language_comparison', 'cross_language_current', 'cross_language_headings'].includes(choice.reason)) {
+    const work = choice.refs[1]
+    const alternatives = choice.alternatives ?? generation.eligible
+      .filter(r => r.kind === 'work' && r.ref !== work).map(r => comparisonTitle(generation.eligible, r.ref))
+    return { work, required:true, alternatives, minimumLead }
+  }
   if (!['cross_language', 'cross_language_linked'].includes(choice.reason) ||
       evidence?.length !== generation.eligible.length) return
   const links = groups ?? comparisonLinks(generation, hard)
@@ -304,17 +309,18 @@ export function unsupportedTerm(proof) {
   return Number.isFinite(proof?.alignment) && proof.alignment < .10
 }
 
-export function confirmedComparison(choice, title, proof) {
+export function confirmedComparison(choice, title, proof, alternatives) {
   if (!Number.isFinite(proof?.alignment) || proof.alignment > 2.000002 || unsupportedTerm(proof)) return false
-  if (!Number.isFinite(proof?.margin) || proof.margin < .025 || proof.margin > 2.000002) return false
-  if (choice.reason !== 'cross_language_headings') return true
+  if (!Number.isFinite(proof?.margin) || proof.margin < minimumLead || proof.margin > 2.000002) return false
   const { score, others } = proof
-  if (!Number.isFinite(score) || score < .40 || score > 1.000001 ||
-      !Array.isArray(others) || !others.length || others.length !== choice.alternatives.length ||
+  if (!Number.isFinite(score) || Math.abs(score) > 1.000001 ||
+      !Array.isArray(others) || !others.length || others.length !== alternatives.length ||
       !others.every(s => Number.isFinite(s) && Math.abs(s) <= 1.000001)) return false
   const next = Math.max(...others)
+  // Agreements in the summaries cannot break a tie in the isolated titles.
+  if (Math.round((score - next) * 1e6) < minimumLead * 1e6) return false
+  if (choice.reason !== 'cross_language_headings') return true
   // A distant, unrelated title is not evidence for the requested operation.
   // Reject all tied second places unless each is a genuine rival.
-  return Math.round((score - next) * 1e6) >= 25000 &&
-    others.every((s, i) => s !== next || rivals(title, choice.alternatives[i]))
+  return score >= .40 && others.every((s, i) => s !== next || rivals(title, alternatives[i]))
 }

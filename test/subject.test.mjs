@@ -80,7 +80,8 @@ test('focused retrieval needs two agreeing rankings and full background evidence
 test('current one-clause references support optional, complete pairs without adding pins', async () => {
   const base = [
     { ...pool[0], decidedIn: ['minutes:active'] },
-    { ...pool[0], ref: 'work:two', key: 'PROJECT-WORK-2', title: '确认来访离开要求', decidedIn: ['minutes:two'] },
+    { ...pool[0], ref: 'work:two', key: 'PROJECT-WORK-2', title: '确认来访离开要求',
+      text: '确认来访离开要求', decidedIn: ['minutes:two'] },
     pool[1], { ...pool[1], ref: 'minutes:two#D1', key: 'SECOND' },
     pool[2], { ...pool[2], ref: 'knowledge:two', key: 'ANOTHER', title: '离开确认单 [PROJECT-WORK-2]' },
     pool[3],
@@ -88,7 +89,8 @@ test('current one-clause references support optional, complete pairs without add
   const evidence = [.41, .37, .34, .28, .21, .17, .12].map((score, i) => ({
     ref: base[i].ref, score, background_peak: .15, background_rms: .09,
   }))
-  const runner = { readPolicy: 'fusion', comparisonEvidence:async () => ({ score:.41, margin:.10, alignment:.20, others:[] }),
+  const runner = { readPolicy: 'fusion', comparisonEvidence:async (subject, title, others) =>
+    ({ score:.41, margin:.10, alignment:.20, others:others.map(() => .20) }),
     projected: async () => ({ abstain: true, ranked: evidence,
     reason_code: 'NO_TERM_SUPPORT', cross_language: evidence }) }
   const query = 'How should a visitor be registered?'
@@ -104,6 +106,8 @@ test('current one-clause references support optional, complete pairs without add
   const main = await run()
   assert.deepEqual(main.result.refs, [active.ref, work.ref, card.ref])
   assert.equal(main.trace.model.selection, 'cross_language_current')
+  const staleTitle = base.map(r => r.ref === 'work:two' ? { ...r, text:pool[0].text } : r)
+  assert.deepEqual((await run(staleTitle)).result.refs, [])
   assert.deepEqual((await run(base, 1600, 2)).result.refs, [active.ref, work.ref])
   assert.deepEqual((await run(base, 1600, 1)).result.refs, [])
   const short = Buffer.byteLength(main.response.context[0])

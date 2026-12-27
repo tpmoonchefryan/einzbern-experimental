@@ -158,15 +158,17 @@ export class Resident {
 
   // Veto only, after the normal R ranking. Never replaces the prepared
   // generation, selects another document, or writes a query to the index.
-  comparisonEvidence(subject, heading, alternatives, execution) {
+  comparisonEvidence(subject, heading, alternatives, execution, minimumLead) {
     const call = async () => {
       execution?.check?.()
       requireValue(this.#readPolicy === 'fusion' && !this.#adviceOnly &&
         Array.isArray(alternatives) && alternatives.length <= 20 &&
+        (minimumLead === undefined || (Number.isFinite(minimumLead) && minimumLead > 0 &&
+          minimumLead <= 2 && alternatives.length > 0)) &&
         [subject, heading, ...alternatives].every(v => typeof v === 'string' && v.length > 0 && v.length <= 160),
         'invalid_request')
       const proof = await this.#send({ id:randomUUID(), profile:'frozen', mode:'comparison_evidence',
-        request:{ slot:'R', subject, heading, alternatives } })
+        request:{ slot:'R', subject, heading, alternatives, minimum_lead:minimumLead } })
       execution?.check?.()
       return validateComparison(proof, alternatives.length)
     }

@@ -142,6 +142,13 @@ class AssistedScores(unittest.TestCase):
                          {"score": 1., "margin": 1., "alignment": 0., "others": [0., 1., 0.]})
         self.assertEqual(len(model.comparison_evidence(a, b, [other] * 20, encode)["others"]), 20)
         self.assertLessEqual(len(view[-2]), 30)
+        view.clear()
+        skipped = model.comparison_evidence(a, b, [b, other], encode, minimum_lead=.025)
+        self.assertEqual(len(view), 1)
+        self.assertEqual(skipped, {"score": 1., "margin": 1., "alignment": None, "others": [1., 0.]})
+        computed = model.comparison_evidence(a, b, [other], encode, minimum_lead=.025)
+        self.assertEqual(len(view), 3)
+        self.assertEqual(computed["alignment"], 0.)
         for bad in ([other] * 21, [a], [None], [other + " #1"], [""], [b * 30], other):
             self.assertIsNone(model.comparison_evidence(a, b, bad, encode))
         self.assertEqual(set(vars(model)), {"means", "backgrounds"})
