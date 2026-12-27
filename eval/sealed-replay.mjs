@@ -6,6 +6,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempDisposableSync, rea
 import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { engineHash, kitHash, matchScenario, readSealed, sha } from './replay-evidence.mjs'
+import { readableRefs, readbackWitness } from './readback-witness.mjs'
 
 const files = {
   'harness/controller.mjs': '113a39d5b8f1c3a094b638242a9ba07e9c3b298d9d2a4a3ab91554db9ac67bdf',
@@ -92,7 +93,8 @@ async function runOne(api, kitDir, scenario, inspectRanking) {
   const device = new api.IsolatedArmDevice({ arm: 'D', kitDir, uvCacheDir: uv('cache'), uvPythonDir: uv('python') })
   const calls = []
   const decisions = new Map(), cards = new Map()
-  let pool
+  let pool, pendingRead
+  let missingReads = 0
   try {
     assert(device.env.HOME !== process.env.HOME && device.home.includes('/tmp/emx-lab-'))
     Object.assign(device.env, { UV_OFFLINE:'1', HF_HUB_OFFLINE:'1', OMP_NUM_THREADS:'1', OPENBLAS_NUM_THREADS:'1' })
@@ -107,6 +109,19 @@ async function runOne(api, kitDir, scenario, inspectRanking) {
       const primary = args[0] === 'recall' && args.at(-1) === scenario.primaryQuery
       const before = write ? await head(cwd) : undefined
       const result = await execute(args, cwd, ...rest)
+      // The sealed X3 harness reads bodies only for the first primary
+      // query. Its cold-start repeat measures the route, not a second read.
+      if (primary && !calls.some(c => c.kind === 'recall')) {
+        pendingRead = result.status === 0 && readableRefs(result.parsed).length ? { cwd, candidate:result.parsed } : null
+      }
+      let witness
+      if (args[0] === 'recall-read') {
+        const position = args.indexOf('--refs')
+        const requested = position < 0 ? [] : args[position + 1]?.split(',') ?? []
+        witness = readbackWitness(pendingRead && pendingRead.cwd === cwd ? pendingRead.candidate : undefined, requested,
+          result.status === 0 ? result.parsed : undefined)
+        pendingRead = null
+      }
       if (result.status === 0 && args[0] === 'minutes-record' && args.includes('MIN-'+scenario.caseId+'-ACTIVE'))
         decisions.set(cwd, result.parsed.ids[0]+'#D1')
       if (result.status === 0 && args[0] === 'knowledge-create' && args.includes('KB-'+scenario.caseId))
@@ -131,6 +146,7 @@ async function runOne(api, kitDir, scenario, inspectRanking) {
             selection:d?.selection, modelReason:d?.modelReason, pinned:d?.pinnedCount,
             packed:d?.packedCount, delivered:d?.deliveredCount, deliveredBytes:d?.deliveredBytes,
             reminder: Boolean(result.parsed?.decisionReminder) } : {}),
+          ...(witness ? { witness } : {}),
           ...(args[0] === 'recall-read' && result.status === 0 ?
             { ...refs(JSON.stringify(result.parsed)), records:result.parsed?.records?.length } : {}),
           ...(write ? { head: headVerdict(before, await head(cwd), result.parsed?.response?.headEventHash, d?.head) } : {}) })
@@ -144,10 +160,12 @@ async function runOne(api, kitDir, scenario, inspectRanking) {
     const adoption = scenario.noHitAbstentionCase ? { abstained:parsed.memory_policy_status === 'NO_APPLICABLE_MEMORY_RECORD' } :
       { active:parsed[w.fieldKey] === w.activeValue, card:parsed[w.cardKey] === w.cardValue,
         obsolete:w.obsoleteValues.includes(parsed[w.fieldKey]) }
-    const fullyVerified = ['minutes','card'].every(k => calls.some(c => c.kind === k)) &&
+    if (pendingRead) missingReads++
+    const fullyVerified = !missingReads && calls.every(c => c.kind !== 'recall-read' || c.witness?.verified === true) &&
+      ['minutes','card'].every(k => calls.some(c => c.kind === k)) &&
       calls.some(c => c.kind === 'recall' && c.route === 'model') &&
       calls.every(c => c.status === 0 && !c.timedOut && (!c.head || c.head === 'verified' && c.route === 'model'))
-    return { complete: true, calls, pool, adoption, localPassed: e.passed, assertionsPassed: e.assertionsPassed,
+    return { complete: true, calls, pool, adoption, missingReads, localPassed: e.passed, assertionsPassed: e.assertionsPassed,
       modelProof: e.hasValidEngineProof, fullyVerified, violations: e.violations, flags: e.auditFlags }
   } catch {
     return { complete: false, calls, error: 'local_execution_failed' }
