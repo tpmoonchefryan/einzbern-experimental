@@ -59,6 +59,39 @@ class AssistedScores(unittest.TestCase):
         self.assertEqual(cache.matrix(model, rows, "two")[1], 0)
         self.assertEqual(cache.matrix(model, rows, "one")[1], 1)
 
+    def test_locked_cleanup_cannot_mask_known_corruption(self):
+        spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        model = SimpleNamespace(index_id="one", doc_prefix="passage: ", document=None, tokenizer=None, length=320)
+        worker.session = lambda _: None
+        worker.cpu.encode_onnx = lambda *_: np.ones((1, 384), dtype=np.float32)
+        rows = [dict(ref="r", text="fixture", revision="1", status="valid")]
+        with tempfile.TemporaryDirectory() as root:
+            db_path = Path(root) / "index.sqlite"
+            cache = worker.DocumentIndex(db_path)
+            writer = sqlite3.connect(db_path)
+            try:
+                cache.matrix(model, rows, "one")
+                cache.db.execute("PRAGMA busy_timeout=1")
+                with cache.db:
+                    cache.db.execute("UPDATE embeddings SET digest=zeroblob(32)")
+                writer.execute("BEGIN IMMEDIATE")
+                with self.assertRaisesRegex(ValueError, "damaged_vector") as error:
+                    cache.matrix(model, rows, "one")
+                self.assertEqual(worker.failure_code(error.exception), "index_corrupt")
+                self.assertEqual(worker.failure_code(error.exception.__cause__), "index_busy")
+                self.assertEqual(cache.stage, "index_repair")
+                self.assertFalse(cache.db.in_transaction)
+                writer.rollback()
+                self.assertEqual(cache.db.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0], 1)
+                with self.assertRaisesRegex(ValueError, "damaged_vector"):
+                    cache.matrix(model, rows, "one")
+                self.assertEqual(cache.matrix(model, rows, "one")[1], 1)
+            finally:
+                writer.close()
+                cache.db.close()
+
     def test_subject_stays_inside_both_plain_texts(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
         semantic = importlib.util.module_from_spec(spec)

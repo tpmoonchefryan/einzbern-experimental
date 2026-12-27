@@ -163,9 +163,14 @@ class DocumentIndex:
                     not np.isfinite(np.frombuffer(data, dtype="<f4")).all()):
                 # Do not delete another worker's replacement of this row.
                 self.stage = "index_repair"
-                with self.db:
-                    self.db.execute("DELETE FROM embeddings WHERE id=? AND vector IS ? AND digest IS ?",
-                                    (key, data, digest))
+                try:
+                    with self.db:
+                        self.db.execute("DELETE FROM embeddings WHERE id=? AND vector IS ? AND digest IS ?",
+                                        (key, data, digest))
+                except sqlite3.Error as error:
+                    # Failed cleanup must not turn proven corruption into a
+                    # retryable lock. Never serve this row on either path.
+                    raise ValueError("damaged_vector") from error
                 raise ValueError("damaged_vector")
             result[i] = np.frombuffer(data, dtype="<f4")
         # Group similar lengths to avoid padding the entire library to its longest clauses.
