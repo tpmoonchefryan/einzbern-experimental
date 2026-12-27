@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const [src, cfg, split, test = 'full'] = process.argv.slice(2)
-assert(['development', 'validation'].includes(split))
+assert(['development', 'validation', 'application'].includes(split))
 assert(['full', 'competition', 'without-card', 'unlinked', 'without-summary'].includes(test))
 const load = path => import(pathToFileURL(resolve(src, path)))
 const { prepare } = await load('engine/generation.mjs')
@@ -73,10 +73,13 @@ async function evaluate(dir, doc) {
     const index = pair && (doc ^ 1) === q ? 1 : 0
     const { now, ref, card } = sets[index]
     const target = q === doc || index === 1
+    const foreign = sets.filter(s => target && s.ref !== ref)
+    const foreignLinks = foreign.flatMap(s => [s.ref, s.now, s.card])
     const toKind = r => g.hits.get(r.ref)?.kind
     log.push({ dir, doc, q, style, test, target, adjacent: (q ^ 1) === doc, n: refs.length,
       current: refs.includes(now), work: refs.includes(ref), card: refs.includes(card),
       bytes, chosen: trace.model.selection, indexed: g.eligible.length,
+      foreign: refs.filter(r => foreignLinks.includes(r)).length,
       selected: trace.model.selected.length, unrelated: refs.filter(r => ![ref, now, card].includes(r)).length,
       reviewed: (trace.model.cross_language ?? []).map(({ref, ...r}) => ({ ...r, kind: toKind({ref}) })),
       ms: Math.round(trace.elapsed_ms * 100) / 100 })
