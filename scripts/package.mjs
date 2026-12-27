@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { readPerformance } from './reader-performance.mjs'
+import { segmentReader } from './segment-reader.mjs'
 import { referenceReader } from './reference-reader.mjs'
 import { createHash } from 'node:crypto'
 import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempDisposableSync, lstatSync } from 'node:fs'
@@ -129,6 +130,8 @@ for (const [name, module] of [['chainIdentity','chain-identity'],['projectLineag
 writeFileSync(registry, registrySource)
 const protocolReader = join(overlay, core, 'packages/protocol/src/index.js')
 writeFileSync(protocolReader, readPerformance(readFileSync(protocolReader, 'utf8'), false))
+const streamReader = join(overlay, core, 'packages/core/src/akasha.js')
+writeFileSync(streamReader, segmentReader(readFileSync(streamReader, 'utf8'), false))
 const knowledge = join(overlay, core, 'packages/core/src/knowledge-core.js')
 writeFileSync(knowledge, crest(readFileSync(knowledge, 'utf8')))
 for (const module of ['codex-peer-batch.js', 'codex-peer-hooks.js']) {
@@ -246,7 +249,8 @@ for (const [name, pin] of Object.entries(pins)) {
       'engineVersion: version,\n        engineCommit: null,')
     text = replaceOnce(text, 'if (!first.entries.some((entry) => entry.path === "scripts/einzbern.mjs"))',
       'if (!["scripts/einzbern.mjs", "scripts/einzbern-core.mjs"].every(path => first.entries.some(entry => entry.path === path)))')
-    writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), readPerformance(referenceReader(text), true), { flag: 'wx' })
+    const reader = segmentReader(readPerformance(referenceReader(text), true), true)
+    writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), reader, { flag: 'wx' })
     text = readFileSync(join(base, 'scripts/entry.mjs'), 'utf8')
   }
   writeFileSync(path, text)
