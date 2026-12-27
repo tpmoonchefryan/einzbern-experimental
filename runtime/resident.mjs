@@ -158,7 +158,7 @@ export class Resident {
 
   // Veto only, after the normal R ranking. Never replaces the prepared
   // generation, selects another document, or writes a query to the index.
-  comparisonEvidence(subject, heading, alternatives, execution, minimumLead) {
+  comparisonEvidence(subject, heading, alternatives, execution, minimumLead, context) {
     const call = async () => {
       execution?.check?.()
       requireValue(this.#readPolicy === 'fusion' && !this.#adviceOnly &&
@@ -167,7 +167,13 @@ export class Resident {
           minimumLead <= 2 && alternatives.length > 0)) &&
         [subject, heading, ...alternatives].every(v => typeof v === 'string' && v.length > 0 && v.length <= 160),
         'invalid_request')
+      // Another request may have replaced the prepared pool while this
+      // comparison was queued. In that case compute it without reusing data.
+      const active = this.#prepared.get('frozen')
+      const same = context && active?.slot === 'R' && active.mode === 'fusion' &&
+        active.candidates === context.pool && active.scope === context.scope
       const proof = await this.#send({ id:randomUUID(), profile:'frozen', mode:'comparison_evidence',
+        ...(same && { scope:active.scope, generation:active.generation }),
         request:{ slot:'R', subject, heading, alternatives, minimum_lead:minimumLead } })
       execution?.check?.()
       return validateComparison(proof, alternatives.length)

@@ -84,9 +84,12 @@ test('a retrieval clause can corroborate only both original leaders, with no thi
           return { abstain:true, ranked:all, reason_code:'NO_TERM_SUPPORT', cross_language:evidence.slice(0,12),
             ...(options?.compareGroups ? { group_scores:evidence } : {}) }
         },
-        comparisonEvidence:(text, title, others) => {
+        comparisonEvidence:(text, title, others, _execution, minimumLead, context) => {
           assert.equal(text, subject)
           assert.equal(title, '确认来访登记要求')
+          assert.equal(minimumLead, .025)
+          assert.equal(context.scope, 'w/p')
+          assert.equal(context.pool, gen.eligible)
           return { score:.51, margin:.07, alignment:proof, others:others.map(() => .20) }
         } }
       const result = await decide(gen, model, { slot:'R', query:prompt, limit })

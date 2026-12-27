@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-script evidence for frozen R only. No queries or source text on disk."""
 from difflib import SequenceMatcher
+import hashlib
+import json
 import re
 
 import numpy as np
@@ -129,6 +131,48 @@ def alignment(english, chinese, words, runs):
     return round(float((matches - baseline).max(axis=1).min()), 6)
 
 
+def visible_headings(rows, titles):
+    """A label may be removed from a work title, but not taken from a summary."""
+    headings = [r["text"].partition("\n")[0] for r in rows
+                if r["status"] == "valid" and r["ref"].startswith("work:")]
+    return 1 <= len(titles) <= 21 and all(
+        isinstance(t, str) and t and len(t) <= 160 and any(t in heading for heading in headings)
+        for t in titles)
+
+
+class CandidateFragments:
+    """RAM only, one immutable R projection. No queries or scoring decisions."""
+    def __init__(self):
+        self.batches = {}
+        self.count = 0
+
+    def vectors(self, texts, encode):
+        # Batch order and boundaries affect floating-point padding. Keep them
+        # identical on a miss and hit. Never retain a slice of a query batch.
+        key = hashlib.sha256(json.dumps(texts, ensure_ascii=False).encode()).digest()
+        if key in self.batches:
+            return self.batches[key]
+        vectors = encode(texts)
+        if len(self.batches) < 64 and self.count + len(texts) <= 512:
+            self.batches[key] = vectors
+            self.count += len(texts)
+        return vectors
+
+
+def uncached_vectors(texts, encode):
+    # A displaced projection must use the same two batch shapes as a live one.
+    return encode(texts)
+
+
+def compare_sides(request, candidate, encode, candidate_vectors):
+    if candidate_vectors is None:
+        batch = encode(request + candidate)
+        return batch[:len(request)], batch[len(request):]
+    left = encode(request) if request else None
+    right = candidate_vectors(candidate, encode) if candidate else None
+    return left, right
+
+
 def heading_pair(rows, side):
     """Recognize a single short, plain heading next to a one-line record."""
     if len(rows) != 2 or sum(t["text"].count("\n") for t in rows) != 1:
@@ -149,16 +193,17 @@ class CrossLanguage:
         self.means = None
         self.backgrounds = None
 
-    def term_alignment(self, en, zh, english, chinese, encode):
+    def term_alignment(self, en, zh, english, chinese, encode, source=0, candidate_vectors=None):
         words, runs = omissions(en, 0), omissions(zh, 1)
         if not 2 <= len(words) <= 10 or len(runs) < 2 or len(words) + len(runs) > 32:
             return None
-        # One bounded batch, no persistent vectors, tokens or query cache.
-        variants = encode(words + runs)
-        return alignment(english, chinese, unit(variants[:len(words)] - self.means[0]),
-                         unit(variants[len(words):] - self.means[1]))
+        if source and candidate_vectors is not None:
+            y, x = compare_sides(runs, words, encode, candidate_vectors)
+        else:
+            x, y = compare_sides(words, runs, encode, candidate_vectors)
+        return alignment(english, chinese, unit(x - self.means[0]), unit(y - self.means[1]))
 
-    def comparison_evidence(self, subject, title, alternatives, encode, *, minimum_lead=None):
+    def comparison_evidence(self, subject, title, alternatives, encode, *, minimum_lead=None, candidate_vectors=None):
         """Challenge a proposed pair. The policy alone determines eligibility and links."""
         source = language(subject)
         if (self.means is None or source is None or language(title) != 1 - source or
@@ -169,10 +214,9 @@ class CrossLanguage:
         heading = comparison_fragments(title, 1 - source)
         if min(len(query), len(heading)) < 2:
             return None
-        vectors = encode([subject, *query, title, *heading, *alternatives])
-        boundary = len(query) + 1
-        a = unit(vectors[:boundary] - self.means[source])
-        b = unit(vectors[boundary:] - self.means[1 - source])
+        left, right = compare_sides([subject, *query], [title, *heading, *alternatives], encode, candidate_vectors)
+        a = unit(left - self.means[source])
+        b = unit(right - self.means[1 - source])
         full = float(a[0] @ b[0])
         rival_start = 1 + len(heading)
         strongest = max(float(np.max(a[1:] @ b[0])), float(np.max(b[1:rival_start] @ a[0])))
@@ -184,29 +228,30 @@ class CrossLanguage:
         # Return all observed scores. The caller always checks both leads.
         if minimum_lead is None or (others and margin >= minimum_lead and
                                     round(score - max(others), 6) >= minimum_lead):
-            support = (self.term_alignment(title, subject, b[0], a[0], encode) if source else
-                       self.term_alignment(subject, title, a[0], b[0], encode))
+            en, zh, english, chinese = (title, subject, b[0], a[0]) if source else (subject, title, a[0], b[0])
+            support = self.term_alignment(en, zh, english, chinese, encode, source, candidate_vectors)
         return {"score": score, "margin": margin, "alignment": support, "others": others}
 
-    def phrase_margin(self, focus, phrase, source, base, shared, encode):
+    def phrase_margin(self, focus, phrase, source, base, shared, encode, candidate_vectors=None):
         target = 1 - source
         a, b = fragments(focus, source), fragments(phrase, target)
         if not a and not b:
             return None
-        batch = encode(a + b + ([] if base is not None else [focus]))
+        left, right = compare_sides(a + ([] if base is not None else [focus]), b, encode, candidate_vectors)
         if base is None:
-            base = unit(batch[-1] - self.means[source])
+            base = unit(left[-1] - self.means[source])
         full = float(shared @ base)
         margin = 0.
         if a:
-            variants = unit(batch[:len(a)] - self.means[source])
+            variants = unit(left[:len(a)] - self.means[source])
             margin += full - float(np.max(variants @ shared))
         if b:
-            variants = unit(batch[len(a):len(a)+len(b)] - self.means[target])
+            variants = unit(right - self.means[target])
             margin += full - float(np.max(variants @ base))
         return round(margin, 6)
 
-    def evidence(self, text, query, dense, candidates, encode, cache, focus=None, *, complete=False):
+    def evidence(self, text, query, dense, candidates, encode, cache, focus=None, *,
+                 complete=False, candidate_vectors=None):
         source = language(text)
         if source is None:
             return []
@@ -288,7 +333,7 @@ class CrossLanguage:
                         and result[0]["score"] >= .20):
                     phrase = phrase or shared_subject(*(candidates[i]["text"] for i in pair), target)
                     margin = self.phrase_margin(focus, phrase, source, centered if focus == text else None,
-                                                shared, encode)
+                                                shared, encode, candidate_vectors)
                     if margin is not None:
                         result[0]["subject"]["phrase_margin"] = margin
             elif (focus and focus == text and len(focus) <= 160 and result[0]["score"] >= .24 and
@@ -300,7 +345,7 @@ class CrossLanguage:
                     if key not in cache:
                         cache[key] = unit(encode([title])[0] - self.means[target])
                     vector = cache[key]
-                    margin = self.phrase_margin(focus, title, source, centered, vector, encode)
+                    margin = self.phrase_margin(focus, title, source, centered, vector, encode, candidate_vectors)
                     if margin is not None:
                         item = next(row for row in result[:2] if row["ref"] == ref)
                         item["heading"] = {"score": round(float(vector @ centered), 6),

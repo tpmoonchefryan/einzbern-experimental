@@ -1,4 +1,5 @@
 """Line-oriented, local CPU worker. Model files and the helper are checked by the parent."""
+from collections import namedtuple
 import ctypes
 import hashlib
 import importlib.util
@@ -33,6 +34,7 @@ sessions = {}
 models = {}
 histories = {}
 prepared = {}
+Projection = namedtuple("Projection", "candidates docs lexical semantic fragments")
 
 
 def advice_gelu(x):
@@ -239,8 +241,10 @@ class Retriever:
                     if previous[0] == self.profile:
                         del prepared[previous]
                 lexical_index = cpu.LexicalIndex(candidates) if mode in ("assisted", "fusion") else None
-                prepared[key] = (candidates, docs, lexical_index, {})
-            candidates, docs, lexical_index, semantic_cache = prepared[key]
+                fragments = (semantic.CandidateFragments() if mode == "fusion" and req["slot"] == "R"
+                             and 2 <= len(candidates) <= 64 else None)
+                prepared[key] = Projection(candidates, docs, lexical_index, {}, fragments)
+            candidates, docs, lexical_index, semantic_cache, fragments = prepared[key]
             if skip:
                 omitted = set(skip)
                 include = [i for i, row in enumerate(candidates) if row["ref"] not in omitted]
@@ -285,11 +289,14 @@ class Retriever:
                 def encode(texts):
                     return cpu.encode_onnx(session(self.query), self.tokenizer,
                                            [self.query_prefix + t for t in texts], min(self.length, 320))
+                candidate_vectors = fragments.vectors if fragments else None
                 extra["cross_language"] = cross_language.evidence(
-                    req["input_text"], query[0], dense, candidates, encode, semantic_cache, req.get("subject"))
+                    req["input_text"], query[0], dense, candidates, encode, semantic_cache, req.get("subject"),
+                    candidate_vectors=candidate_vectors)
                 if generation and req.get("compare_groups") is True:
                     scores = cross_language.evidence(
-                        req["input_text"], query[0], dense, candidates, encode, semantic_cache, complete=True)
+                        req["input_text"], query[0], dense, candidates, encode, semantic_cache, complete=True,
+                        candidate_vectors=candidate_vectors)
                     if scores:
                         extra["group_scores"] = scores
             if req["slot"] == "W":
@@ -398,8 +405,14 @@ def respond(msg, index):
             return cpu.encode_onnx(session(model.query), model.tokenizer,
                                    [model.query_prefix + t for t in texts], min(model.length, 320))
 
+        projection = prepared.get((profile, msg.get("scope"), msg.get("generation"), "fusion"))
+        candidate_vectors = semantic.uncached_vectors
+        if projection and projection.fragments and semantic.visible_headings(
+                projection.candidates, [req["heading"], *req["alternatives"]]):
+            candidate_vectors = projection.fragments.vectors
         return cross_language.comparison_evidence(req["subject"], req["heading"], req["alternatives"], encode,
-                                                  minimum_lead=req.get("minimum_lead"))
+                                                  minimum_lead=req.get("minimum_lead"),
+                                                  candidate_vectors=candidate_vectors)
     if profile == "timing":
         result = timing(req, msg["scope"])
     else:

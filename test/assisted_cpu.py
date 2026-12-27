@@ -189,6 +189,104 @@ class AssistedScores(unittest.TestCase):
             self.assertIsNone(model.term_alignment(left, right, sentence, sentence, encode))
         self.assertEqual(len(calls), 4)
 
+    def test_only_candidate_batches_can_be_reused_within_a_projection(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        model = semantic.CrossLanguage()
+        model.means = [np.zeros(3), np.zeros(3)]
+        a, b = "replacing lamps on rental bicycles", "出租自行车车灯的更换"
+        calls = []
+
+        def encode(batch):
+            self.assertTrue(batch)
+            calls.append(tuple(batch))
+            return np.array([[1., 0., 0.] if s in (a, b) else [0., len(s) % 2, 1.] for s in batch])
+
+        for query, title in [(a, b), (b, a)]:
+            original = model.comparison_evidence(query, title, [], encode)
+            for _ in range(2):
+                cache = semantic.CandidateFragments()
+                calls.clear()
+                for _ in range(2):
+                    self.assertEqual(original, model.comparison_evidence(query, title, [], encode,
+                                                                       candidate_vectors=cache.vectors))
+                # Two passes over each query. One pass over the title and its omissions.
+                self.assertEqual(len(calls), 6)
+                self.assertEqual(calls[:4:2], calls[4:])
+                self.assertEqual(calls[0][0], query)
+                self.assertEqual(calls[1][0], title)
+                self.assertEqual(calls[2], tuple(semantic.omissions(query, int(query == b))))
+                self.assertEqual(calls[3], tuple(semantic.omissions(title, int(title == b))))
+                self.assertEqual(cache.count, len(calls[1]) + len(calls[3]))
+                self.assertEqual(len(cache.batches), 2)
+                self.assertTrue(all(type(k) is bytes and len(k) == 32 for k in cache.batches))
+                self.assertNotIn(query, repr(vars(cache)))
+                self.assertNotIn(title, repr(vars(cache)))
+                calls.clear()
+                for _ in range(2):
+                    model.phrase_margin(query, title, int(query == b), None, np.array([1., 0., 0.]),
+                                        encode, cache.vectors)
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(calls[0], calls[2])
+                self.assertTrue(query in calls[0] and query not in calls[1])
+
+        # Reuse must preserve the result order, including duplicate headings.
+        cache = semantic.CandidateFragments()
+        for batch in [[a, b], [b, a], [a, a], ["a\0b"], ["a", "b"]]:
+            cache.vectors(batch, encode)
+        self.assertEqual(len(cache.batches), 5)
+        for n in range(70):
+            cache.vectors([str(n)], encode)
+        self.assertEqual(len(cache.batches), 64)
+        cache = semantic.CandidateFragments()
+        for n in range(17):
+            cache.vectors([str(n)] * 32, encode)
+        self.assertEqual(cache.count, 512)
+        self.assertEqual(len(cache.batches), 16)
+        self.assertEqual(set(vars(model)), {"means", "backgrounds"})
+
+    def test_comparison_without_current_projection_does_not_use_other_headings(self):
+        spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        profile, subject, title = "frozen", "replacing lamps on rental bicycles", "出租自行车车灯的更换"
+        rows = [{"ref": ref, "status": state, "text": text} for ref, state, text in [
+            ("work:a", "valid", title + "的工作流程\n另一个摘要"),
+            ("work:b", "obsolete", "停车场的维护"),
+            ("minutes:b", "valid", "小汽车的租用")]]
+        cache = worker.semantic.CandidateFragments()
+        worker.models[profile] = SimpleNamespace(query=None, query_prefix="", tokenizer=None, length=320)
+        worker.session = lambda _: None
+        worker.prepared[profile, "one", "v1", "fusion"] = worker.Projection(rows, None, None, {}, cache)
+        worker.cross_language.means = [np.zeros(2), np.zeros(2)]
+        calls = []
+
+        def encode(_sess, _tokenizer, batch, _length):
+            calls.append(tuple(batch))
+            return np.array([[1., 0.] if t in (subject, title) else [0., 1.] for t in batch])
+
+        worker.cpu.encode_onnx = encode
+        request = dict(slot="R", heading=title, alternatives=[], subject=subject)
+        message = dict(mode="comparison_evidence", scope="one", generation="v1", profile=profile, request=request)
+        first = worker.respond(message, SimpleNamespace())
+        self.assertEqual(len(calls), 4)
+        batches = list(calls)
+        calls.clear()
+        self.assertEqual(first, worker.respond(message, SimpleNamespace()))
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(title not in row for row in calls))
+        before = set(cache.batches)
+        for extra in [dict(scope="two"), dict(generation="v2"), dict(scope=None, generation=None)]:
+            calls.clear()
+            self.assertEqual(first, worker.respond({**message, **extra}, SimpleNamespace()))
+            self.assertEqual(calls, batches)
+        for other in ("另一个摘要", "停车场的维护", "小汽车的租用", "其他地点的维护"):
+            self.assertFalse(worker.semantic.visible_headings(rows, [title, other]))
+            call = {**message, "request": {**request, "alternatives": [other]}}
+            worker.respond(call, SimpleNamespace())
+        self.assertEqual(set(cache.batches), before)
+
     def test_complete_evidence_is_bounded_separate_and_all_or_empty(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
         semantic = importlib.util.module_from_spec(spec)
