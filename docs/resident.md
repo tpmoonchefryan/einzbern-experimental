@@ -22,6 +22,8 @@ node "$engine" doctor --project "$PWD"
 
 在固定版本的本地读取器中，`rule-list`、`recall-read` 和常驻进程的 `recall`、`emx-advise`、`emx-warm` 读取事件分段时，对已按当前格式规范化的记录先检查字段，再由原有的事件链校验重建每条事件，核对负载摘要、事件摘要和前驱。这样省去了解码阶段一次结果被丢弃的重建。旧格式和异常结构沿用原构造器。读取时仍然核对分段、清单和库头。写入、恢复及快照验证使用原有路径。
 
+在 macOS 上，这些命令读事件前要确认分段文件能在本机使用。可选的快速检查只调用固定的 `/usr/bin/ruby` 及系统标准库，在独立进程关闭云端占位文件的物化后调用 `getattrlist`。路径只从标准输入传入，逐批最多检查 64 个文件。检查只读文件属性，仍由原分类器判定 `SF_DATALESS`。已识别的仅在线分段会阻止正文读取，返回 `SOURCE_DATALESS_FALLBACK_BLOCKED`。如果系统缺少该解释器、不能执行保护策略或返回的数据不完整，沿用原有的系统 JavaScript 检查。无需另装解释器。完整的源文件身份、卷和内容核验路径保持不变。
+
 ## 召回策略
 
 常驻进程在启动时读取一次 `EMX_RECALL_POLICY`，省略时 R 使用 `fusion`。用 `emx-status` 核对 `response.readPolicy` 和 `response.writePolicies`。请求不能改策略。
