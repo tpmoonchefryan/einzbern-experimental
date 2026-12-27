@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { prepare } from '../engine/generation.mjs'
 import { assemble } from '../engine/library.mjs'
 import { decide } from '../policies/resident.mjs'
-import { validateComparison, validatePrediction } from '../runtime/contract.mjs'
+import { modelInput, validateComparison, validatePrediction } from '../runtime/contract.mjs'
 
 // Synthetic records, controlled numeric evidence and the real assembly and packing paths.
 const query = 'visitor arrival registration'
@@ -28,7 +28,7 @@ function group(i, linked, change) {
     { id:'minutes:free' + i, title:'日程', decisions:[{ number:1, text:'周三复核', status:'valid' }] },
   ]
   const note = { id:'knowledge:' + i, externalKey:'CARD-SAMPLE-' + i, projectId, scope:'project',
-    subject:'归档凭据 [' + key + ']', summary:'保留原件', ...(i === 0 ? change.card : {}) }
+    subject:'归档凭据 [' + key + ']', summary:'保留原件', ...(i === 0 ? change.card : change.otherCard) }
   const [task, decision, card, free] = [
     [change.first ?? .475293, change.current ?? .234180, .186501, .039821],
     [.238994, change.rival ?? .154005, change.note ?? .073537, change.free ?? .039821],
@@ -124,6 +124,33 @@ for (const linked of [true,false]) for (const reverse of [false,true]) {
     assert.equal(tied.trace.model.comparison.reason, 'unrelated_runner_up')
   })
 
+  test(axis + ' requires each explicit card work link to agree with its unique title tag', async () => {
+    const card = linkedWorkIds => ({ linkedWorkIds, sourceReferences:[file] })
+    for (const change of [
+      { card:card(['work:1']) },
+      { card:card(['work:0', 'work:1']) },
+      { otherCard:card(['work:0']) },
+      { otherCard:card(['work:0', 'work:1']) },
+    ]) {
+      const hit = await run(change)
+      assert.deepEqual(hit.result.refs, [], JSON.stringify(change))
+      assert.deepEqual(hit.trace.model.selected, [])
+      assert.deepEqual(hit.relations, [])
+      assert.equal(hit.comparisons, 0)
+    }
+    for (const change of [
+      {},
+      { card:card([]), otherCard:card([]) },
+      { card:card(['work:0']), otherCard:card(['work:1']) },
+    ]) {
+      const hit = await run(change)
+      assert.deepEqual(hit.result.refs, pair)
+      assert.deepEqual(hit.result.decisions.map(d => d.required), [linked, false])
+      assert.equal(hit.comparisons, 1)
+      assert.deepEqual(hit.relations, [])
+    }
+  })
+
   test(axis + ' accepts file provenance and preserves all decision and non-file vetoes', async () => {
     const ok = await run({ card:{ sourceReferences:[file] } })
     assert.deepEqual(ok.relations, [])
@@ -143,3 +170,14 @@ for (const linked of [true,false]) for (const reverse of [false,true]) {
     }
   })
 }
+
+test('native metadata keeps typed links local to the engine', () => {
+  const { note } = group(0, false, { card:{ linkedWorkIds:['work:1'] } })
+  const { candidates } = assemble({ projectId }, 'sample', [], [], {
+    project:{ records:[{ metadata:note }] }, user:{ records:[] },
+  })
+  assert.deepEqual(candidates[0].linkedWorkIds, ['work:1'])
+  const wire = modelInput({ trace_id:'sample', slot:'R', input_text:query,
+    as_of:'2026-01-01T00:00:00Z', candidates })
+  assert.deepEqual(Object.keys(wire.candidates[0]).sort(), ['ref','revision','status','text'])
+})

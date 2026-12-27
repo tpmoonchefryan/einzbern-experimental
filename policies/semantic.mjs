@@ -242,7 +242,7 @@ export function scopedFragmentChoice(evidence, generation, hard, slots) {
   if (slots < 2 || !fragmentOnly(evidence) || evidence.length !== eligible.length ||
       eligible.length > 12 || !Number.isFinite(evidence[0].subject.phrase_margin)) return
   const [first, second] = evidence
-  const links = comparisonLinks(generation, hard)
+  const links = comparisonLinks(generation, hard, { scopedFragment:true })
   const current = links?.get(first.ref)
   if (current?.length !== 1 || !second || first.ref === second.ref || !links.has(second.ref)) return
 
@@ -258,7 +258,7 @@ export function scopedFragmentChoice(evidence, generation, hard, slots) {
 // Establish eligibility before requesting more than the initial 12 scores.
 // Only the engine can identify the target clause. No relationship or
 // authority is inferred from an embedding, and no new pin is created.
-export function comparisonLinks(generation, hard) {
+export function comparisonLinks(generation, hard, { scopedFragment = false } = {}) {
   const { pool, eligible } = generation
   if (eligible.length > 64 || hard.pins.length || hard.named.length || hard.unresolved.length ||
       eligible.some(item => item.scope === 'user' || item.status !== 'valid')) return
@@ -271,6 +271,11 @@ export function comparisonLinks(generation, hard) {
     const card = localCard(eligible, item)
     if (!card || !tagged(card, item) || card.decidedIn?.length || used.has(card.ref) ||
         item.decidedIn?.length !== 1) return
+    // Every group contributes to the fragment comparison, including the rivals.
+    if (scopedFragment && card.linkedWorkIds !== undefined) {
+      const ids = card.linkedWorkIds
+      if (!Array.isArray(ids) || ids.length > 1 || (ids.length === 1 && ids[0] !== item.ref)) return
+    }
     const target = item.decidedIn[0]
     if (typeof target !== 'string' || !target.startsWith('minutes:')) return
     // A reference to an entire minute must resolve to one clause, including
