@@ -10,6 +10,8 @@
 - Compare competing linked work items by role, check the title separately from the summary and allow a fourth-ranked tagged project note in a free slot.
 - Reduce repeated encoding and timestamp parsing during verified CLI reads. Measure W command, batch and same-draft recheck times separately.
 - Include the affected worker and operation in opt-in index diagnostics for warmup, recall and advice. Persistent event collection remains off by default.
+- Recheck the source inventory and binding before returning project card bodies. Use one complete workspace validation per supported read and retain separate governance and personal read rules.
+- Distinguish delivery, current body readback and noninteractive command checks in the handoff regression. Accept both spellings of the synthetic global option.
 
 ## 6.0.0-experimental.4 (development)
 

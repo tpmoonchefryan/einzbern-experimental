@@ -7,7 +7,7 @@ import { assist, focusedLookup } from '../policies/focus.mjs'
 import { decide } from '../policies/resident.mjs'
 import { chooseProfile, Resident } from '../runtime/resident.mjs'
 import { diagnose } from '../traces/diagnose.mjs'
-import { handoff, simulate, verifyHandoff } from '../eval/colab-case.mjs'
+import { equalSignBody, handoff, simulate, verifyHandoff, verifyReadHandoff } from '../eval/colab-case.mjs'
 
 const item = (key, title, extras) => ({
   kind: 'card', status: 'valid', ref: 'knowledge:' + key, key, title, text: title, revision: '1', ...extras,
@@ -41,8 +41,44 @@ test('browser handoff retrieves a reference, requires a separate read and checks
   assert.equal(verifyHandoff(handoff.body, [['colab', 'usage'], ['colab', 'sessions']], simulate), 'invalid_command')
   assert.equal(verifyHandoff(handoff.body, handoff.check, simulate), 'preflight_verified')
   assert.equal(verifyHandoff(handoff.body, handoff.check, argv => ({ ...simulate(argv), interactive: true })), 'preflight_failed')
-  assert.equal(verifyHandoff(handoff.body, handoff.check, () => ({ exitCode: 0, visible: 0 })), 'usage_unverified')
-  assert.equal(verifyHandoff(handoff.body, handoff.check, () => ({ exitCode: 0, usageReadable: true })), 'sessions_unverified')
+  assert.equal(verifyHandoff(handoff.body, handoff.check, () => ({ interactive:false, exitCode:0, visible:0 })), 'usage_unverified')
+  assert.equal(verifyHandoff(handoff.body, handoff.check, () => ({ interactive:false, exitCode:0, usageReadable:true })), 'sessions_unverified')
+})
+
+test('a title, a current body and a noninteractive preflight are three separate handoff checks', async () => {
+  const { response } = await decide(generation(), runtime('fusion'), request)
+  const scope = { workspaceId:'workspace:demo', headEventHash:response.headEventHash }
+  const shown = { ...response, ...scope, schemaVersion:'tcrn.recall-candidates.v1' }
+  const card = { ref:auth.ref, kind:'card', ok:true, record:{ body:equalSignBody } }
+  const read = { ...scope, schemaVersion:'tcrn.recall-read.v1', reasonCode:'RECALL_READ_READY', records:[card] }
+  const never = () => assert.fail('a missing source or invalid command cannot authorize a probe')
+  const check = (result, instructions = handoff.check) =>
+    verifyReadHandoff(shown, result, auth.ref, instructions, never)
+  assert.equal(verifyReadHandoff({ ...shown, context:[] }, read, auth.ref, handoff.check, never), 'not_delivered')
+  for (const override of [{ workspaceId:'other' }, { headEventHash:'new' }, { reasonCode:'UNKNOWN' },
+    { records:[] }, { records:[{ ...card, ok:false }] }, { records:[card,card] },
+    { records:[{ ...card, ref:'user/' + auth.ref }] }, { records:[{ ...card, kind:'minutes' }] }])
+    assert.equal(check({ ...read, ...override }), 'unverified_read')
+  for (const body of [handoff.title, 'Avoid --auth=adc.', '--auth adcx', equalSignBody + ' Or --auth oauth2.'])
+    assert.equal(check({ ...read, records:[{ ...card, record:{ body } }] }), 'missing_constraint')
+  const joined = ['usage','sessions'].map(verb => ['colab','--auth=adc',verb])
+  for (const body of [handoff.body, equalSignBody]) for (const commands of [handoff.check, joined]) {
+    const result = { ...read, records:[{ ...card, record:{ body } }] }
+    const seen = []
+    assert.equal(verifyReadHandoff(shown, result, auth.ref, commands, argv => {
+      seen.push(argv)
+      return simulate(argv)
+    }), 'preflight_verified')
+    assert.deepEqual(seen, commands)
+  }
+  for (const commands of [[], Array(2), [joined[0]], joined.toReversed(), [...joined,joined[0]],
+    [joined[0],['colab','sessions']], [joined[0],['colab','sessions','--auth=adc']],
+    [joined[0],['colab','--auth=adc','--auth=oauth2','sessions']]])
+    assert.equal(check(read, commands), 'invalid_command')
+  for (const result of [null, {}, { exitCode:0, usageReadable:true }, { interactive:false, exitCode:1 }])
+    assert.equal(verifyHandoff(equalSignBody, joined, () => result), 'preflight_failed')
+  for (const visible of [-1, '0', undefined, 1.5, Infinity])
+    assert.equal(verifyHandoff(equalSignBody, joined, argv => ({ ...simulate(argv), visible })), 'sessions_unverified')
 })
 
 test('a mixed task may use one tool pair with an intervening phrase, without constants for a product', () => {
