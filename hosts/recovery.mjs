@@ -79,6 +79,10 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
       let reason
       try {
         const reply = await run({ remaining, mark, retryable,
+          // Give a small in-progress read a chance to report the actual
+          // SQLite result. First and last attempts keep the short wait.
+          followIndex: slot === 'R' && attempts <= delays.length &&
+            ['index_building', 'index_busy'].includes(retries.at(-1)),
           indexFailure(polls, states, causes, phases) {
             if (!indexEvidence || indexEvidence.at(-1)?.attempt === attempts ||
                 !Number.isSafeInteger(polls) || polls < 0) return

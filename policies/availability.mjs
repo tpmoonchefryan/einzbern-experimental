@@ -5,6 +5,13 @@ import { requireValue } from '../runtime/contract.mjs'
 import { indexKeys, indexStage, indexCause } from '../runtime/index-evidence.mjs'
 import { forAdvice } from './resident.mjs'
 
+// Only a one-batch R generation may wait through one SQLite busy timeout.
+// Longer builds continue in the background without slowing down fallback.
+export function indexWait(slot, size, followIndex) {
+  if (slot === 'W') return 3000
+  return followIndex === true && Number.isSafeInteger(size) && size > 0 && size <= 24 ? 2650 : 500
+}
+
 // Work is shared only by requests for the exact same validated projection.
 // The first requester can leave without terminating the background indexer.
 export function createIndex(generation, run) {

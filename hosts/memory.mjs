@@ -10,7 +10,7 @@ import { adviceWorkers } from './writers.mjs'
 import { prepare } from '../engine/generation.mjs'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
 import { labPath, labRoot } from '../engine/lab.mjs'
-import { createIndex } from '../policies/availability.mjs'
+import { createIndex, indexWait } from '../policies/availability.mjs'
 import { decide, forAdvice } from '../policies/resident.mjs'
 import { replay } from '../policies/replay.mjs'
 import { trigger } from './protocol.mjs'
@@ -199,7 +199,7 @@ async function handle(req, socket) {
   const timing = req.slot === 'W' && req.profile === true ? { sharedProjection } : undefined
   const pending = req.slot === 'W' && drafts.open(gen)
   const waiting = timing && performance.now()
-  const primed = await gen.index.wait(kind, req.slot === 'R' ? 500 : 3000)
+  const primed = await gen.index.wait(kind, indexWait(req.slot, gen.eligible.length, req.followIndex))
   requireValue(gen.valid() && enabled() && (!pending || pending()), 'snapshot_changed')
   if (!primed && req.slot === 'W') {
     return { epoch: gen.epoch, response: { suggestions: [], fallback: 'index_building',

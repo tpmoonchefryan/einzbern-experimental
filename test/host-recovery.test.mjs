@@ -5,12 +5,37 @@ import { mkdtempDisposableSync, readdirSync } from 'node:fs'
 import { recover, warmIndex } from '../hosts/recovery.mjs'
 import { delivery } from '../traces/delivery.mjs'
 import { decisionRisk } from '../policies/decision-risk.mjs'
+import { indexWait } from '../policies/availability.mjs'
 
 const bind = { libraryId: 'a', libraryPath: '/lib', entry: { projectId: 'b', projectPath: '/test' } }
 const proof = { user: '/user' }
 const instant = { pause() {}, now: () => 0 }
 const index = (epoch, state = 'ready') => ({ epoch, response: { head: epoch, indexReady: state === 'ready',
   indexes: { R: state, minutes: 'ready', card: 'ready' } } })
+
+test('only a transient index wait may extend the middle attempts of a small R job', async () => {
+  for (const [slot, reason, expected] of [
+    ['R','index_building',[false, true, true, false]],
+    ['R','index_busy',[false, true, true, false]],
+    ['R','snapshot_changed',[false, false, false, false]],
+    ['R','index_corrupt',[false]], ['warm','index_busy',[false, false, false, false]],
+    ['W','index_busy',[false, false, false, false]]]) {
+    const waits = []
+    await assert.rejects(recover(slot, control => {
+      control.checkScope(bind, proof)
+      waits.push(control.followIndex)
+      throw Error(reason)
+    }, instant), { message: reason })
+    assert.deepEqual(waits, expected)
+  }
+  for (const n of [1, 24]) {
+    assert.equal(indexWait('R', n, true), 2650)
+    assert.equal(indexWait('R', n, false), 500)
+    assert.equal(indexWait('R', n, 'true'), 500)
+  }
+  for (const n of [25, 1000, -1, 0, NaN]) assert.equal(indexWait('R', n, true), 500)
+  assert.equal(indexWait('W', 2, true), 3000)
+})
 
 test('recover starts from a new proof, retains only the final head and budgets the entire operation', async () => {
   let clock = 0

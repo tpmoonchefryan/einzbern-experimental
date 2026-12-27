@@ -119,11 +119,12 @@ async function requestOnce(request, resolveCurrent, allowPins, control, retain =
   const { cwd, workspace, ...fields } = request
   const meta = { ...fields, project: binding.entry.projectId, workspaceId: binding.libraryId, epoch: proof.key }
   if (request.slot === 'W' && control.stale && control.stale !== proof.key) meta.stale = control.stale
+  if (request.slot === 'R') meta.followIndex = control.followIndex === true
   if (!consent(directory)) delete meta.session
   if (['R', 'W', 'warm'].includes(request.slot) && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
   // T starts a separate CPU worker only after opt-in. Keep the interactive
   // recall deadline independent of the first shadow event.
-  const timeout = request.slot === 'T' ? 15000 : 1000
+  const timeout = request.slot === 'T' ? 15000 : meta.followIndex ? 3100 : 1000
   const limit = ms => request.slot === 'W' ? control.remaining() : Math.min(ms, control?.remaining() ?? ms)
   let generation, projectionSource
   async function project() {
