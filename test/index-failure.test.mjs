@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { warmIndex } from '../hosts/recovery.mjs'
+import { warmIndex, recover } from '../hosts/recovery.mjs'
 import { createIndex } from '../policies/availability.mjs'
 
 const binding = { libraryId: 'workspace', libraryPath: '/fixture', entry: { projectId: 'project', projectPath: '/work' } }
@@ -115,5 +115,33 @@ test('sustained contention is bounded and project moves always stop a retry', as
     }, true, options), err => err.message === (move ? 'scope_mismatch' : 'index_busy') &&
       err.diagnostic.retries.length === (move ? 1 : 3))
     assert.equal(calls, move ? 2 : 4)
+  }
+})
+
+test('direct R and W worker failures preserve one bounded observation per attempt only on request', async t => {
+  const prior = process.env.EMX_DIAGNOSTIC
+  t.after(() => {
+    if (prior === undefined) delete process.env.EMX_DIAGNOSTIC
+    else process.env.EMX_DIAGNOSTIC = prior
+  })
+  for (const enabled of ['0', '1']) for (const [slot, key] of [['R', 'R'], ['W', 'card'], ['W', 'minutes']]) {
+    process.env.EMX_DIAGNOSTIC = enabled
+    let calls = 0
+    const result = await recover(slot, control => {
+      control.checkScope(binding, proof)
+      calls++
+      if (calls === 1) throw Error('snapshot_changed')
+      if (calls === 2) {
+        for (const stage of ['index_write', '/private/name']) control.indexFailure(0,
+          { [key]: 'failed' }, { [key]: 'index_busy' }, { [key]: stage })
+        throw Error('index_busy')
+      }
+      return { diagnostic: { route: 'model' } }
+    }, options)
+    assert.equal(calls, 3)
+    assert.deepEqual(result.diagnostic.retries, ['snapshot_changed', 'index_busy'])
+    assert.deepEqual(result.diagnostic.indexEvidence, enabled === '0' ? undefined : [{
+      attempt: 2, polls: 0, failed: [{ key, stage: 'index_write', reason: 'index_busy' }],
+    }])
   }
 })

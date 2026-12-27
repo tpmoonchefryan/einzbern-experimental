@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, readFileSync, unlinkSync, renameSync,
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { continuation, draftTickets, projectionGate } from './projections.mjs'
+import { indexFailures, indexStage } from '../runtime/index-evidence.mjs'
 import { admission } from './admission.mjs'
 import { adviceWorkers } from './writers.mjs'
 import { prepare } from '../engine/generation.mjs'
@@ -275,7 +276,10 @@ const server = createServer(socket => {
       }
       if (!miss && telemetry) telemetry.stats.fallback++
       const code = miss ? 'need_projection' : failure(error)
-      if (!socket.destroyed) socket.end(JSON.stringify({ id, version, error: code }) + '\n')
+      const worker = req?.profile === true && (req.slot === 'R' || req.slot === 'W') &&
+        indexFailures.includes(code) && error.indexStage !== undefined
+      if (!socket.destroyed) socket.end(JSON.stringify({ id, version, error: code,
+        ...(worker ? { indexStage: indexStage(error.indexStage) } : {}) }) + '\n')
     }
   }
   socket.on('data', answer)

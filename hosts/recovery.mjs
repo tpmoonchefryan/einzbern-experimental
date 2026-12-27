@@ -45,7 +45,7 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
   }
   // Only fixed stage names and elapsed durations can reach a diagnostic.
   const projections = process.env.EMX_DIAGNOSTIC === '1' ? [] : null
-  const indexEvidence = slot === 'warm' && projections ? [] : null
+  const indexEvidence = projections ? [] : null
   const timings = slot === 'W' && projections ? {} : null
   let prior = started
   const mark = value => {
@@ -80,7 +80,7 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
       try {
         const reply = await run({ remaining, mark, retryable,
           indexFailure(polls, states, causes, phases) {
-            if (!indexEvidence || indexEvidence.length >= attempts ||
+            if (!indexEvidence || indexEvidence.at(-1)?.attempt === attempts ||
                 !Number.isSafeInteger(polls) || polls < 0) return
             const failed = indexKeys.filter(k => states[k] === 'failed').map(key => ({
               key, reason: indexCause(causes?.[key]), stage: indexStage(phases?.[key]),

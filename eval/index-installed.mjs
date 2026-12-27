@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Exercise an installed archive against an isolated cache, real model and synthetic Ether.
-// node eval/index-installed.mjs <archive> <sha256> <models> <matching installer> [--idle|--cycles=N]
+// node eval/index-installed.mjs <archive> <sha256> <models> <matching installer> [--idle|--direct|--cycles=N]
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -13,8 +13,9 @@ import { promisify } from 'node:util'
 process.umask(0o077)
 const [archive, hash, models, installer, mode] = process.argv.slice(2)
 const idle = mode === '--idle'
+const direct = mode === '--direct'
 const cycles = Number(/^--cycles=([1-9]\d{0,2})$/u.exec(mode)?.[1] ?? 0)
-assert(archive && models && installer && /^[0-9a-f]{64}$/u.test(hash) && (!mode || idle || cycles))
+assert(archive && models && installer && /^[0-9a-f]{64}$/u.test(hash) && (!mode || idle || direct || cycles))
 const version = basename(archive).replace('.community.tar.gz', '')
 const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
 const root = realpathSync(scratch.path)
@@ -48,6 +49,30 @@ async function stop() {
     await end
   }
   service = undefined
+}
+async function advisory(kind, head, diagnostic = true) {
+  const start = performance.now()
+  const opts = diagnostic ? settings : { ...settings, env: { ...env, EMX_DIAGNOSTIC: '0' } }
+  const request = invoke(process.execPath, [cli, 'emx-advise', kind], opts)
+  request.child.stdin.end('Review batch transfer schedule')
+  let value
+  try {
+    value = JSON.parse((await request).stdout)
+  } catch (err) {
+    const line = err.stderr?.split('\n').find(v => v.startsWith('{"route"'))
+    if (!line || !diagnostic) throw err
+    const d = JSON.parse(line)
+    assert(d.slot === 'W' && d.route === 'error')
+    return { ok: false, diagnostic: d, ms: Math.round(performance.now() - start) }
+  }
+  assert(value.response.headEventHash === head && Array.isArray(value.response.suggestions))
+  if (!diagnostic) {
+    assert.deepEqual(Object.keys(value), ['response'])
+    return
+  }
+  const d = value.diagnostic
+  assert(d.head === head && d.slot === 'W')
+  return { ok: d.route === 'model', diagnostic: d, head, ms: Math.round(performance.now() - start) }
 }
 async function repeatCold(warm, path) {
   const head = await checkedHead()
@@ -131,14 +156,16 @@ try {
     assert(realpathSync(path) === path && lstatSync(path).isFile() && lstatSync(path).nlink === 1)
     db = new DatabaseSync(path)
     const samples = ['unlocked', 'short', 'long', 'sustained', 'corrupt']
-    for (const [i, name] of samples.entries()) {
+    const cases = direct ? ['card', 'minutes'].flatMap(kind => samples.map(name => ({ kind, name }))) :
+      samples.map(name => ({ name }))
+    for (const [i, { name, kind }] of cases.entries()) {
       const head = await mutate(i + 1)
       const hold = { short: 1500, long: 4000, sustained: Infinity }[name]
       if (name === 'corrupt') db.exec('UPDATE embeddings SET digest=zeroblob(32)')
       if (hold) db.exec('BEGIN IMMEDIATE')
       let result
       try {
-        const pending = warm()
+        const pending = direct ? advisory(kind, head) : warm()
         if (Number.isFinite(hold)) {
           await delay(hold)
           db.exec('ROLLBACK')
@@ -146,16 +173,18 @@ try {
         result = await pending
       } finally { if (db.isTransaction) db.exec('ROLLBACK') }
       const state = (await status()).projects[0]
-      const { attempts, retries, retryDetails, reason, indexEvidence } = result.diagnostic
-      const row = { name, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, indexEvidence, errors: state.indexErrors }
+      const { attempts, retries, retryDetails, reason, indexEvidence, stage } = result.diagnostic
+      const row = { name, kind, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, stage, indexEvidence,
+        errors: state?.indexErrors }
       if (result.ok) assert.equal(result.head, head)
       assert.equal(await checkedHead(), head)
       if (!result.ok) {
         if (name === 'corrupt') db.exec('DELETE FROM embeddings')
-        const recovery = await warm()
+        const recovery = direct ? await advisory(kind, head) : await warm()
         assert(recovery.ok && recovery.head === head)
         row.freshRecoveryMs = recovery.ms
       }
+      if (direct) await advisory(kind, head, false)
       assert.equal(await checkedHead(), head)
       assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
       results.push(row)
@@ -184,7 +213,8 @@ try {
       assert.equal(head, await checkedHead())
     }
     assert(!(await status()).telemetry && !existsSync(join(app, 'events.sqlite')))
-    console.log(JSON.stringify({ version, hash, installed: install.installTreeDigest, firstMs: first.ms, results, afterIdle }, null, 2))
+    console.log(JSON.stringify({ version, hash, installed: install.installTreeDigest, firstMs: first.ms,
+      ...(direct ? { direct, checkedCurrentHeads: cases.length } : {}), results, afterIdle }, null, 2))
   }
 } finally {
   db?.close()

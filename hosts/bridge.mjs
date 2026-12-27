@@ -1,5 +1,6 @@
 import { randomUUID, createHmac } from 'node:crypto'
 import { recover, safeReason, warmIndex } from './recovery.mjs'
+import { indexFailures, indexStage } from '../runtime/index-evidence.mjs'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
@@ -78,6 +79,8 @@ async function send(request, timeout = 900, build) {
         }
         if (!msg.ok) {
           const err = Error(msg.error || 'wrong_reply')
+          if (request.profile === true && msg.indexStage !== undefined && indexFailures.includes(msg.error))
+            err.indexStage = indexStage(msg.indexStage)
           if (msg.error === 'need_projection') err.owner = id
           return finish(err)
         }
@@ -117,7 +120,7 @@ async function requestOnce(request, resolveCurrent, allowPins, control, retain =
   const meta = { ...fields, project: binding.entry.projectId, workspaceId: binding.libraryId, epoch: proof.key }
   if (request.slot === 'W' && control.stale && control.stale !== proof.key) meta.stale = control.stale
   if (!consent(directory)) delete meta.session
-  if (['W', 'warm'].includes(request.slot) && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
+  if (['R', 'W', 'warm'].includes(request.slot) && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
   // T starts a separate CPU worker only after opt-in. Keep the interactive
   // recall deadline independent of the first shadow event.
   const timeout = request.slot === 'T' ? 15000 : 1000
@@ -174,6 +177,12 @@ async function requestOnce(request, resolveCurrent, allowPins, control, retain =
       }
     }
   } catch (error) {
+    // Attribute the failed worker to the local request, never to a value
+    // supplied by the peer. The stage does not authorize any retry.
+    if (error.indexStage !== undefined && (request.slot === 'W' || request.slot === 'R')) {
+      const key = request.slot === 'W' ? request.kind : 'R'
+      control?.indexFailure(0, { [key]: 'failed' }, { [key]: safeReason(error) }, { [key]: error.indexStage })
+    }
     if (control?.retryable(error) || !allowPins || request.slot !== 'R' || existsSync(join(device, 'user-disabled')) ||
         !/[A-Za-z0-9_:/-]+(?:#D\d+)?/iu.test(request.query) ||
         ['snapshot_changed', 'targeted_review', 'inactive', 'unregistered_project', 'scope_mismatch', 'unsafe_source'].includes(error.message)) throw error
