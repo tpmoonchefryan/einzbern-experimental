@@ -3,6 +3,49 @@
 // between drafts, never used to populate a model response or grant a write.
 import assert from 'node:assert/strict'
 
+// Existing W wire replies have no mandatory library identifier. Keep their
+// declarations separate from actual client binding/confirmation observations.
+export function adviceScope(body, witness, expected) {
+  const response = body?.response
+  const responseBinding = { workspaceId:response?.workspaceId ?? null, libraryId:response?.libraryId ?? null,
+    projectId:response?.governanceReview?.targetProjectId ?? null }
+  const declared = []
+  for (const [where, value] of [['body',body],['response',response]]) for (const field of ['libraryId','workspaceId']) {
+    if (value && Object.hasOwn(value, field)) declared.push({ field:where+'.'+field, value:value[field] })
+  }
+  const answer = { responseBinding, declared, wireLibraryField:declared.length ? 'present' : 'absent-in-W-contract' }
+  if (declared.some(row => typeof row.value !== 'string' || !row.value)) return { ...answer, error:'missing' }
+  if (new Set(declared.map(row => row.value)).size > 1 ||
+      declared.some(row => row.value !== expected?.workspaceId) ||
+      responseBinding.projectId && responseBinding.projectId !== expected?.projectId)
+    return { ...answer, error:'scope' }
+  const events = witness?.events
+  if (!Array.isArray(events) || witness.malformed || !witness.nonce ||
+      events.some(row => row.emxEvalScope !== 'emx.eval.advisory-scope.v1' || row.nonce !== witness.nonce ||
+        row.pid !== witness.pid || !['load','binding','confirm','summary'].includes(row.phase)))
+    return { ...answer, error:'missing' }
+  const load = events.filter(row => row.phase === 'load'), summary = events.filter(row => row.phase === 'summary')
+  const scopes = events.filter(row => ['binding','confirm'].includes(row.phase))
+  if (load.length !== 1 || summary.length !== 1 || scopes[0]?.phase !== 'binding' || scopes.at(-1)?.phase !== 'confirm' ||
+      ![load[0].identitySha256,load[0].observerSha256].every(value => /^[a-f0-9]{64}$/u.test(value ?? '')) ||
+      load[0].observerSha256 !== witness.observerSha256 ||
+      load[0].identitySha256 !== witness.expectedIdentitySha256)
+    return { ...answer, error:'missing' }
+  if (scopes.some(row => typeof row.libraryId !== 'string' || !row.libraryId ||
+      typeof row.projectId !== 'string' || !row.projectId || !row.libraryPath || !row.projectPath))
+    return { ...answer, error:'missing' }
+  if (scopes.some(row => row.libraryId !== expected?.workspaceId || row.projectId !== expected?.projectId ||
+      row.libraryPath !== scopes[0].libraryPath || row.projectPath !== scopes[0].projectPath))
+    return { ...answer, error:'scope' }
+  const last = scopes.at(-1)
+  return { ...answer, observedBinding:{ workspaceId:last.libraryId, projectId:last.projectId },
+    proof:{ source:'actual bindingFor/confirmScope observer', nonce:witness.nonce,
+      observerSha256:load[0].observerSha256, identitySha256:load[0].identitySha256,
+      bindingCalls:scopes.filter(row => row.phase === 'binding').length,
+      confirmations:scopes.filter(row => row.phase === 'confirm').length },
+    overhead:summary[0] }
+}
+
 export function boundHead(body, scope) {
   if (!body || typeof body.headEventHash !== 'string' || !/^[a-f0-9]{64}$/u.test(body.headEventHash))
     return { error:'missing' }
@@ -30,7 +73,7 @@ export function assessInterval(attempt, visible, validRefs) {
   const at = order.indexOf(attempt.head)
   let evidence
   if (attempt.bindingChanged || before.error === 'scope' || after.error === 'scope') evidence = 'mismatch'
-  else if (before.error || after.error) evidence = 'missing'
+  else if (attempt.scopeObservationError || before.error || after.error) evidence = 'missing'
   else if (left < 0 || left > right) evidence = 'mismatch'
   else if (!attempt.valid) evidence = 'invalid'
   else if (!validRefs || at < left || at > right) evidence = 'mismatch'
@@ -39,7 +82,9 @@ export function assessInterval(attempt, visible, validRefs) {
   return { evidence, bindingChanged:Boolean(attempt.bindingChanged || before.error === 'scope' || after.error === 'scope'),
     headMismatch:left < 0 || left > right || at < left || at > right,
     bindings:{ expected:attempt.scope ?? null, before:before.binding ?? null,
-      advice:attempt.responseBinding ?? null, after:after.binding ?? null },
+      advice:attempt.responseBinding ?? null, after:after.binding ?? null,
+      nativeClient:attempt.observedBinding ?? null },
+    ...(attempt.scopeProof ? { scopeProof:attempt.scopeProof } : {}),
     readCommands:{ before:before.command ?? null, after:after.command ?? null },
     heads:{ before:before.head ?? null, advice:attempt.head ?? null, after:after.head ?? null },
     beforeMs:before.ms, afterMs:after.ms, commandMs:attempt.ms, totalMs }
@@ -58,6 +103,7 @@ export function auditSuggestion({ id, kind, attempts }) {
     if (row.bindingChanged) return 'binding_changed'
     if (row.status !== 0) return 'execution_failed'
     if (row.evidence === 'mismatch' && row.headMismatch !== false) return 'wrong_head'
+    if (['missing','invalid'].includes(row.evidence)) return 'unverifiable'
     if (row.contentCorrect === false) return 'content_error'
     if (row.evidence === 'changed') return 'cross_write_pending'
     if (row.evidence === 'verified') return 'verified'

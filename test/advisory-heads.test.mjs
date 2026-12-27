@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assessInterval, auditSuggestion, observeHead, summarizeAudits, summarizeIntervals } from '../eval/advisory-heads.mjs'
+import { adviceScope, assessInterval, auditSuggestion, observeHead, summarizeAudits, summarizeIntervals } from '../eval/advisory-heads.mjs'
 
 const heads = new Map(['a','b','c','d'].map(k => [k,k]))
 const call = (before, head, after, valid = true, validRefs = true) => assessInterval({
@@ -88,4 +88,43 @@ test('each logical W draft has a terminal receipt and only its final compliant r
   assert.deepEqual(report, { logicalDrafts:2, commands:4, readOnlyRechecks:2, actualWrites:0, queued:1,
     byKind:{ minutes:{ verified:1 }, card:{ execution_failed:1 } } })
   assert.throws(() => summarizeAudits([good, good]))
+  assert.equal(make([{ ...verified, evidence:'invalid', contentCorrect:false }]).terminal, 'unverifiable')
+})
+
+test('the unchanged W wire contract needs real client scope observations, never an expected-value substitute', () => {
+  const scope = { workspaceId:'library:actual', projectId:'project:actual' }
+  const body = { response:{ suggestions:[], headEventHash:'1'.repeat(64),
+    governanceReview:{ targetProjectId:scope.projectId } } }
+  const base = { emxEvalScope:'emx.eval.advisory-scope.v1', nonce:'one', pid:1, observerSha256:'a'.repeat(64) }
+  const binding = { libraryId:scope.workspaceId, projectId:scope.projectId,
+    libraryPath:'/tmp/actual/library', projectPath:'/tmp/actual/project' }
+  const witness = { nonce:'one', pid:1, observerSha256:base.observerSha256, expectedIdentitySha256:'b'.repeat(64), events:[
+    { ...base, phase:'load', identitySha256:'b'.repeat(64) },
+    { ...base, phase:'binding', ...binding }, { ...base, phase:'confirm', ...binding },
+    { ...base, phase:'summary' },
+  ] }
+  const observed = adviceScope(body,witness,scope)
+  assert.equal(observed.error, undefined)
+  assert.deepEqual(observed.observedBinding,scope)
+  assert.equal(observed.responseBinding.workspaceId,null)
+  assert.equal(observed.responseBinding.libraryId,null)
+  assert.equal(observed.wireLibraryField,'absent-in-W-contract')
+  assert.equal(adviceScope(body,null,scope).error,'missing')
+  for (const fields of [{workspaceId:scope.workspaceId},{libraryId:scope.workspaceId},
+    {libraryId:scope.workspaceId,workspaceId:scope.workspaceId}])
+    assert.equal(adviceScope({response:{...body.response,...fields}},witness,scope).error,undefined)
+  for (const fields of [{workspaceId:'library:foreign'},{libraryId:scope.workspaceId,workspaceId:'library:foreign'}])
+    assert.equal(adviceScope({response:{...body.response,...fields}},witness,scope).error,'scope')
+  assert.equal(adviceScope({...body,libraryId:'library:foreign'},witness,scope).error,'scope')
+  for (const edit of [row=>{row.events[2].libraryId='library:moved'},
+    row=>{row.events[2].projectPath='/tmp/moved/project'}]) {
+    const changed=structuredClone(witness);edit(changed)
+    assert.equal(adviceScope(body,changed,scope).error,'scope')
+  }
+  for (const edit of [row=>{row.events[2].nonce='other'},row=>{row.events[2].pid=2},
+    row=>{row.events=row.events.filter(e=>e.phase!=='confirm')},row=>{row.malformed=true},
+    row=>{row.expectedIdentitySha256='c'.repeat(64)}]) {
+    const changed=structuredClone(witness);edit(changed)
+    assert.equal(adviceScope(body,changed,scope).error,'missing')
+  }
 })

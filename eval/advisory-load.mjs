@@ -2,12 +2,15 @@
 // Disposable devices only. Measures a burst of independent CLI clients, including failures.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { assessInterval, auditSuggestion, boundHead, observeHead, summarizeAudits, summarizeIntervals } from './advisory-heads.mjs'
+import { adviceScope, assessInterval, auditSuggestion, boundHead, observeHead, summarizeAudits, summarizeIntervals } from './advisory-heads.mjs'
+
+const scopeObserver = new URL('./advisory-scope.mjs', import.meta.url)
+const scopeObserverSha256 = createHash('sha256').update(readFileSync(scopeObserver)).digest('hex')
 
 process.umask(0o077)
 const [archive, sha, models, repeats='2', installer, mode='W'] = process.argv.slice(2)
@@ -64,9 +67,13 @@ const uv = field => execFileSync('uv',[field,'dir'],{encoding:'utf8'}).trim()
 const env = { PATH:process.env.PATH, HOME:home, TMPDIR:home, EMX_LAB_HOME:home, EINZBERN_HOME:device,
   EMX_DIAGNOSTIC:'1', UV_OFFLINE:'1', UV_CACHE_DIR:uv('cache'), UV_PYTHON_INSTALL_DIR:uv('python') }
 const now = () => new Date().toISOString()
+let expectedIdentitySha256
 function invoke(args, input='', file=cli) {
   return new Promise(resolveCall => {
-    const child=execFile(process.execPath,[file,...args],{env,cwd,timeout:120000,maxBuffer:2**22},
+    const nonce=args[0]==='emx-advise' ? randomUUID() : undefined
+    const nodeArgs=[...(nonce ? ['--import',scopeObserver.href] : []),file,...args]
+    const commandEnv=nonce ? {...env,EMX_EVAL_SCOPE_NONCE:nonce} : env
+    const child=execFile(process.execPath,nodeArgs,{env:commandEnv,cwd,timeout:120000,maxBuffer:2**22},
       (error,out,err) => {
         let body, denied
         if (error && args[0]==='minutes-record') {
@@ -77,7 +84,13 @@ function invoke(args, input='', file=cli) {
         const line=err.split('\n').find(s=>s.startsWith('{"route"'))
         let diagnostic=body?.diagnostic
         if(line) try { diagnostic=JSON.parse(line) } catch { /* keep the failed command in its denominator */ }
-        resolveCall({body, denied, diagnostic, status:error?.code??0, detail:error?(err||out).slice(-700):'', error:error ? reason ?? body?.reasonCode ?? 'exit_'+error.code : null})
+        const events=[]
+        let malformed=false
+        if(nonce) for(const line of err.split('\n').filter(s=>s.startsWith('{"emxEvalScope":')))
+          try { events.push(JSON.parse(line)) } catch { malformed=true }
+        const scopeWitness=nonce ? {nonce,pid:child.pid,observerSha256:scopeObserverSha256,expectedIdentitySha256,events,malformed,
+          invocation:{argv:[process.execPath,...nodeArgs],cwd,environment:commandEnv}} : undefined
+        resolveCall({body, denied, diagnostic, scopeWitness,status:error?.code??0, detail:error?(err||out).slice(-700):'', error:error ? reason ?? body?.reasonCode ?? 'exit_'+error.code : null})
       })
     child.stdin.on('error',()=>{})
     child.stdin.end(input)
@@ -97,6 +110,8 @@ try {
   const version=installed.current.version
   assert(installed.ok && installed.archiveSha256===sha &&
     resolve(archive).endsWith('/'+version+'.community.tar.gz'))
+  expectedIdentitySha256=createHash('sha256').update(readFileSync(
+    join(device,'engine',version,'emx/engine/identity.mjs'))).digest('hex')
   let scope
   if(preset){
     // Only the synthetic, sealed copy is an input. No registry, identity, engine
@@ -201,14 +216,14 @@ try {
   const rows=[]
   let readbacks = 0
   const checks=[]
-  function supported(body,diag,isCard) {
+  function supported(body,diag,isCard,observedScope) {
     const resp=body?.response
     const ok=Boolean(diag?.slot==='W' && diag.route==='model' &&
       diag.policy===(isCard?'fusion':'lora') && diag.model===(isCard?'emx-1.0.0_frozen_e5_small_doc_encoder__fusion':'emx-1.0.0_W_prod_v1_dual_dora_C_kl__lora') &&
       typeof diag.trace==='string' && diag.trace.length>=8 && !seen.has(diag.trace) &&
       Number.isFinite(diag.inference_ms) && diag.inference_ms>=0 && diag.head &&
       typeof diag.head==='string' && diag.head===resp?.headEventHash && resp.governanceReview?.targetProjectId===project &&
-      resp.workspaceId===scope.workspaceId &&
+      observedScope && !observedScope.error &&
       !resp.fallback && Array.isArray(resp.suggestions) && resp.suggestions.length<=3 &&
       resp.suggestions.every(ref=>typeof ref==='string' && ref.length>0) &&
       new Set(resp.suggestions).size===resp.suggestions.length && Number.isInteger(diag.count) &&
@@ -232,20 +247,25 @@ try {
       const entered=performance.now()
       const priorRead=headMode==='draft' ? await independent() : undefined
       const start=performance.now()
-      const {body,error,diagnostic:diag,status}=await invoke(['emx-advise',kind],draft+suffix)
+      const {body,error,diagnostic:diag,status,scopeWitness}=await invoke(['emx-advise',kind],draft+suffix)
       const end=performance.now()
       const afterRead=headMode==='draft' ? await independent() : undefined
       const finished=performance.now()
       const resp=body?.response
-      const valid=!error && supported(body,diag,isCard)
+      const observedScope=adviceScope(body,scopeWitness,scope)
+      const valid=!error && supported(body,diag,isCard,observedScope)
       return {kind,end,status,scope:{...scope},
-        bindingChanged:Boolean(resp && (resp.workspaceId!==scope.workspaceId || resp.governanceReview?.targetProjectId!==project)),
-        responseBinding:{workspaceId:resp?.workspaceId??null,projectId:resp?.governanceReview?.targetProjectId??null},
-        refs:valid?resp.suggestions:[],pool:diag?.count,ms:Math.round(end-start),head:diag?.head,valid,reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
+        bindingChanged:observedScope.error==='scope',scopeObservationError:observedScope.error??null,
+        responseBinding:observedScope.responseBinding,observedBinding:observedScope.observedBinding,
+        scopeProof:observedScope.proof,scopeWitness,
+        wireResponse:resp??null,wireDiagnostic:diag ? {slot:diag.slot,route:diag.route,trace:diag.trace,
+          policy:diag.policy,model:diag.model,count:diag.count,head:diag.head,inference_ms:diag.inference_ms} : null,
+        refs:Array.isArray(resp?.suggestions)?resp.suggestions:[],pool:diag?.count,ms:Math.round(end-start),head:diag?.head,valid,
+        reason:diag?.reason??error??(observedScope.error?'scope_'+observedScope.error:valid?'ok':'missing_evidence'),
         ...(priorRead && { interval:{ before:priorRead, after:afterRead, entered, finished, totalMs:Math.round(finished-entered) } }),
         clientMs:diag?.elapsedMs,serviceMs:diag?.service_ms,inferenceMs:diag?.inference_ms,
         profile:diag?.timings,worker:diag?.workerTiming,retryDetails:diag?.retryDetails,
-        attempts:diag?.attempts??null,retryReasons:diag?.retries??[],cardCorrect:isCard?Boolean(valid&&(relevant?resp.suggestions.includes(card.id):resp.suggestions.length===0)):null}
+        attempts:diag?.attempts??null,retryReasons:diag?.retries??[],cardCorrect:isCard&&valid?Boolean(relevant?resp.suggestions.includes(card.id):resp.suggestions.length===0):null}
     }
     const calls=Array.from({length:n},(_,i)=>advise(i))
     const visible=new Map([[before, original]])
@@ -289,6 +309,8 @@ try {
         ms:next.ms,status:next.status,reason:next.reason,attempts:next.attempts,cardCorrect:next.cardCorrect,
         clientMs:next.clientMs,serviceMs:next.serviceMs,inferenceMs:next.inferenceMs,
         profile:next.profile,worker:next.worker,retryDetails:next.retryDetails,
+        scopeProof:next.scopeProof,scopeWitness:next.scopeWitness,responseBinding:next.responseBinding,
+        observedBinding:next.observedBinding,wireResponse:next.wireResponse,wireDiagnostic:next.wireDiagnostic,
         evidence:!next.valid?'unverified':stable.projectId!==project?'mismatch':
           stable.headEventHash!==after?'changed':next.head!==after ||
           !next.refs.every(ref=>record.kind==='card'?ref===card.id:background.has(ref)||ref===prior+'#D1') ?
@@ -312,12 +334,15 @@ try {
       // Only requests begun after the mutation was acknowledged must see its new head.
       for(const kind of ['minutes','card']){
         const cardCheck=kind==='card'
-        const {body,error,diagnostic:diag}=await invoke(['emx-advise',kind],
+        const {body,error,diagnostic:diag,scopeWitness}=await invoke(['emx-advise',kind],
           cardCheck?'Batch transfer retry schedule':'Transport record audit')
-        const valid=!error && supported(body,diag,cardCheck) && diag.head===after &&
+        const observedScope=adviceScope(body,scopeWitness,scope)
+        const valid=!error && supported(body,diag,cardCheck,observedScope) && diag.head===after &&
           (cardCheck ? body.response.suggestions.length===1 && body.response.suggestions[0]===card.id :
             body.response.suggestions.every(ref=>background.has(ref) || ref===prior+'#D1'))
-        checks.push({n,round,kind,valid,reason:valid?'ok':diag?.reason??error??'invalid_readback'})
+        checks.push({n,round,kind,valid,scopeWitness,wireResponse:body?.response??null,
+          responseBinding:observedScope.responseBinding,observedBinding:observedScope.observedBinding,
+          reason:valid?'ok':diag?.reason??error??(observedScope.error?'scope_'+observedScope.error:'invalid_readback')})
       }
       const proof=await getState()
       assert(proof.projectId===project && proof.headEventHash===after)
@@ -392,7 +417,10 @@ try {
   assert(!existsSync(join(app,'events.sqlite')))
   const intervals=summarizeIntervals(rows)
   const audits=rows.some(r=>r.audit) ? summarizeAudits(rows.map(r=>r.audit)) : undefined
-  console.log(JSON.stringify({version,sha,fixture,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,headMode,intervals,audits,rows}))
+  console.log(JSON.stringify({version,sha,fixture,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,headMode,
+    scopeObserver:{schemaVersion:'emx.eval.advisory-scope.v1',sha256:scopeObserverSha256,identitySha256:expectedIdentitySha256,
+      latencyBoundary:'CLI timings include --import observation on both arms. Measured observer work is incomplete; do not subtract it or claim unobserved package latency.'},
+    intervals,audits,rows}))
   if(!arm && intervals?.failed) process.exitCode=2
   // The paired parent must receive both full denominators before setting its exit status.
   if(!arm && (checks.some(c=>!c.valid) ||
