@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { readPerformance } from './reader-performance.mjs'
 import { segmentReader } from './segment-reader.mjs'
 import { availabilityReader } from './darwin-availability.mjs'
+import { gatePipeline } from './gate-pipeline.mjs'
+import { legacyAcceptance } from './legacy-acceptance.mjs'
 import { referenceReader } from './reference-reader.mjs'
 import { createHash } from 'node:crypto'
 import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempDisposableSync, lstatSync } from 'node:fs'
@@ -257,6 +259,7 @@ for (const [name, pin] of Object.entries(pins)) {
       'engineVersion: version,\n        engineCommit: null,')
     text = replaceOnce(text, 'if (!first.entries.some((entry) => entry.path === "scripts/einzbern.mjs"))',
       'if (!["scripts/einzbern.mjs", "scripts/einzbern-core.mjs"].every(path => first.entries.some(entry => entry.path === path)))')
+    text = legacyAcceptance(gatePipeline(text))
     const reader = segmentReader(readPerformance(referenceReader(text), true), true)
     writeFileSync(join(dest, 'scripts/einzbern-core.mjs'), availabilityReader(reader, true), { flag: 'wx' })
     text = readFileSync(join(base, 'scripts/entry.mjs'), 'utf8')
