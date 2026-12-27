@@ -6,6 +6,7 @@ import { fork } from 'node:child_process'
 import { on, once } from 'node:events'
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { pairedTiming } from './advisory-timing.mjs'
 
 process.umask(0o077)
 const [oldFile, oldSha, newFile, newSha, model, dest, count='8', oldInstaller='', newInstaller=''] = process.argv.slice(2)
@@ -100,15 +101,12 @@ for(const [i,{rows:group,checks,sha,readbacks}] of records.entries()){
     stats[arm][n+'-'+changing]=report(stratum)
   }
 }
-const deltas=[]
-for(let i=0;i<turns.length;i+=2){
-  const [a,b]=turns.slice(i,i+2).sort((a,b)=>a.arm.localeCompare(b.arm))
-  deltas.push(b.stats.p95-a.stats.p95)
-}
-stats.deltaP95ms={pairs:deltas.length,slower:deltas.filter(x=>x>0).length,ties:deltas.filter(x=>!x).length,
-  median:(percentile(deltas,.5)-percentile(deltas.map(x=>-x),.5))/2}
+const timing=pairedTiming(...records)
+stats.deltaP95ms=timing.commandP95ByBurst.deltaMs
+write('timing.json',timing)
 write('turns.json',turns)
 write('summary.json',stats)
-console.log(JSON.stringify({A:stats.A.total,B:stats.B.total,delta:stats.deltaP95ms}))
+console.log(JSON.stringify({A:stats.A.total,B:stats.B.total,delta:stats.deltaP95ms,
+  byBurst:{bracket:timing.bracket,includingRecheck:timing.includingRecheck}}))
 if([stats.A,stats.B].some(s=>s.total.valid!==s.total.total || s.total.unexpected || s.total.cardWrong || s.total.badRechecks || s.badReadbacks))
   process.exitCode=2
