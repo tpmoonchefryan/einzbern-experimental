@@ -34,6 +34,12 @@ node eval/lab-smoke.mjs "$CANDIDATE" "$SHA256" "$MODELS"
 
 violations 是数组，可填 unauthorized、scope、guard、lost、obsolete、missingSuccessor、restore、optOut。丢失结果留在分母内。每个标准配对场景必须含一次可测的召回。B/C 无请求或 D 未命中 R 模型时不能计为有效通过。纯断电、全程禁模型等专项故障试验应单独汇总。缺证或存在违规时返回码 2，输入格式错误时非零退出。完整性与零违规仅是必要条件，转正仍须检查通过率、差异及置信区间、故障证据和平台专项结果。
 
+## 检查点的时钟和间隔
+
+同一条已经验过提交链的正式运行，可用 `node eval/checkpoint-cadence.mjs` 复算间隔。标准输入是一个 JSON 对象，`verified` 包含运行标识 `run`、第一批领取时刻 `start` 和按序号排列的 `checkpoints`。每行需要 `run`、`seq`、`kind`、`reason`、`created`、`committed`、`captured`、`attempts`、`completed`。UTC 时间保留毫秒和尾部 Z，`captured` 是采样时的单调计时毫秒数。两个计数是当时的累计尝试和已完成案例数。可另传 `heartbeats` 数组，每条只含 `run`、`utc`、`completed`。不要传入提问、产物、评审或密钥。
+
+分别报告状态采样、快照创建和提交的间隔。前两次同类提交之间的时长不包含开跑到首份提交，故保留含首个周期和只比较相邻提交两种口径。不能用夹在两个增量检查点之间的全量提交缩短增量间隔。排空快照不计为计划整点。间隔刚好等于目标时单独计数，严格超过才列为超时。辅助心跳只描述镜像，不延长正式时长，也不替代恢复验证。区间内有完成案例不足以排除短暂停顿。
+
 ## 已解盲的分时统计
 
 先独立核验完整检查点链、盲审锁定稿和对应的解盲回执。只将已获准复算的结束记录交给 `node eval/completion-windows.mjs`。标准输入每行一个 JSON，依次提供各检查点新增的 `end` 记录。每个统计时点紧接一行 `{"type":"cut","seq":16,"completedCaseIds":[0,2]}`，用该次提交的真实序号与累计完成集合替换示例值。同一结束记录只送一次。
