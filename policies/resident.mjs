@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
+import { currentComparison, fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -84,6 +84,13 @@ export async function decide(generation, runtime, req, start = performance.now()
         if (next.abstain && next.reason_code === 'NO_TERM_SUPPORT')
           recovery = subjectChoice(evidence, next.cross_language, pool, hard.links, n)
         retry = { abstain: next.abstain, elapsed_ms: next.elapsed_ms, mode: 'subject' }
+      }
+    }
+    if (!recovery && compare) {
+      const current = currentComparison(evidence, generation, hard, n)
+      if (current) {
+        const packed = deliver(generation.hits, hard, current.refs, header.perPromptBytes, limit)
+        if (current.refs.slice(0, 2).every(ref => packed.refs.includes(ref))) recovery = current
       }
     }
     if (recovery) {

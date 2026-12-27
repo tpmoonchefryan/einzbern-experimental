@@ -204,3 +204,30 @@ export function semanticChoice(evidence, pool, links, slots) {
     return { refs: [first.ref], reason: 'cross_language' }
   }
 }
+
+// A direct link to a current minute does not make it a mandatory successor.
+// Compare only complete small groups. A whole minute with multiple clauses
+// is ambiguous even if only one clause is currently visible.
+export function currentComparison(evidence, generation, hard, slots) {
+  const { pool, eligible } = generation
+  if (!evidence?.length || slots < 2 || eligible.length > 12 || evidence.length !== eligible.length ||
+      hard.pins.length || hard.named.length || hard.unresolved.length || hard.links.size ||
+      fragmentOnly(evidence)) return
+  const work = eligible.filter(r => r.kind === 'work')
+  if (work.length < 2) return
+  const hits = new Map(evidence.map(r => [r.ref, r]))
+  if (hits.size !== eligible.length || !eligible.every(r => hits.has(r.ref))) return
+  const direct = new Map()
+  for (const item of work) {
+    const card = localCard(eligible, item)
+    if (!card || !tagged(card, item) || card.decidedIn?.length || item.decidedIn?.length !== 1) return
+    const target = item.decidedIn[0]
+    if (typeof target !== 'string' || !target.startsWith('minutes:')) return
+    const clauses = pool.filter(r => r.kind === 'minutes' &&
+      (r.ref === target || r.ref.split('#')[0] === target))
+    if (clauses.length !== 1 || clauses[0].status !== 'valid' || !hits.has(clauses[0].ref)) return
+    direct.set(item.ref, [clauses[0].ref])
+  }
+  const choice = linkedComparison(evidence, eligible, hits, direct, slots)
+  if (choice) return { refs: choice.refs, reason: 'cross_language_current' }
+}

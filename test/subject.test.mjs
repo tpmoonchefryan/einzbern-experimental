@@ -77,6 +77,49 @@ test('focused retrieval needs two agreeing rankings and full background evidence
   assert(!subjectChoice(original, focused, all.slice(0, 8), new Map(), 3))
 })
 
+test('current one-clause references support optional, complete pairs without adding pins', async () => {
+  const base = [
+    { ...pool[0], decidedIn: ['minutes:active'] },
+    { ...pool[0], ref: 'work:two', key: 'PROJECT-WORK-2', title: '确认来访离开要求', decidedIn: ['minutes:two'] },
+    pool[1], { ...pool[1], ref: 'minutes:two#D1', key: 'SECOND' },
+    pool[2], { ...pool[2], ref: 'knowledge:two', key: 'ANOTHER', title: '离开确认单 [PROJECT-WORK-2]' },
+    pool[3],
+  ]
+  const evidence = [.41, .37, .34, .28, .21, .17, .12].map((score, i) => ({
+    ref: base[i].ref, score, background_peak: .15, background_rms: .09,
+  }))
+  const runner = { readPolicy: 'fusion', projected: async () => ({ abstain: true, ranked: evidence,
+    reason_code: 'NO_TERM_SUPPORT', cross_language: evidence }) }
+  const query = 'How should a visitor be registered?'
+  const run = async (rows = base, bytes = 1600, limit = 8) => {
+    const group = prepare({ pool: rows, projectId: 'a', workspaceId: 'w',
+      header: { headEventHash: 'a', perPromptBytes: bytes } }, () => true)
+    const result = await decide(group, runner, { slot: 'R', query, limit })
+    assert.deepEqual(group.constraints(work.key).pins, [work.ref])
+    assert.deepEqual(result.trace.links, [])
+    assert.deepEqual(result.trace.mandatory, [])
+    return result
+  }
+  const main = await run()
+  assert.deepEqual(main.result.refs, [active.ref, work.ref, card.ref])
+  assert.equal(main.trace.model.selection, 'cross_language_current')
+  assert.deepEqual((await run(base, 1600, 2)).result.refs, [active.ref, work.ref])
+  assert.deepEqual((await run(base, 1600, 1)).result.refs, [])
+  const short = Buffer.byteLength(main.response.context[0])
+  assert.deepEqual((await run(base, short)).result.refs, [])
+  for (const decidedIn of [[], ['minutes:missing'], ['minutes:active', 'minutes:two'], ['minutes:two']])
+    assert.deepEqual((await run([{ ...base[0], decidedIn }, ...base.slice(1)])).result.refs, [])
+  const retired = { ...old, ref: 'minutes:active#D2', successor: null }
+  assert.deepEqual((await run([...base, retired])).result.refs, [])
+  const superseded = prepare({ pool: [...base, { ...retired, successor: active.ref }],
+    projectId: 'a', workspaceId: 'w', header: { headEventHash:'a', perPromptBytes:1600 } }, () => true)
+  assert.deepEqual(superseded.constraints(work.key).pins, [work.ref, active.ref])
+  assert.notEqual((await decide(superseded, runner, { slot:'R', query, limit:8 })).trace.model.selection,
+    'cross_language_current')
+  for (const change of [{ scope:'user' }, { title:'Background PROJECT-WORK-1' }, { decidedIn:['minutes:two'] }])
+    assert.deepEqual((await run(base.map((x, i) => i === 4 ? { ...x, ...change } : x))).result.refs, [])
+})
+
 test('competition requires distinct verified groups to agree across all roles', () => {
   const second = { ...pool[0], ref: 'work:two', key: 'PROJECT-WORK-2', title: '确认来访离开要求' }
   const other = { ...pool[1], ref: 'minutes:two#D1' }
