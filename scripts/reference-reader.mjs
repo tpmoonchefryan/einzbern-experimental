@@ -44,5 +44,14 @@ export function referenceReader(source) {
     '            });\n            for (const item of results) {'
   text = replace(text, options, options.replace('});', '}, user ? undefined : view?.authority);'))
   const finish = '    return {\n        schemaVersion: "tcrn.recall-read.v1",'
-  return replace(text, finish, '    if (confirm) await confirm(state);\n' + finish)
+  text = replace(text, finish, '    if (confirm) await confirm(state);\n' + finish)
+
+  // Scope-specific governance reads exit before this point. Preserve the
+  // original serialization and call the observer only after io.write returns.
+  const read = '        const result = await readRecallReferences(values.workspace, at, references, ' +
+    '(0, cli_args_js_1.booleanValue)(values.full, "full"));\n'
+  return replace(text, read + '        io.write((0, index_js_2.canonicalJson)(result));',
+    "        const observe = await import('../emx/traces/reference.mjs').then(m => m.beginReference()).catch(() => undefined);\n" +
+    read + '        const payload = (0, index_js_2.canonicalJson)(result);\n' +
+    '        io.write(payload);\n        await observe?.(references, result, payload);')
 }

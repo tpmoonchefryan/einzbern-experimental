@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { local } from '../runtime/antigravity.mjs'
 import { requireValue } from '../runtime/contract.mjs'
+import { referenceFields } from './reference-counts.mjs'
 
 const validId = /^[a-zA-Z0-9_:.#-]{1,180}$/u
 const refId = /^(?:user\/)?[a-zA-Z0-9_:.#-]{1,180}$/u
@@ -98,6 +99,17 @@ export class Journal {
   // a distinct event stream and correlate by sourceTrace, never by row order.
   recordDelivery(metrics) {
     if (this.canWrite()) this.#append(randomUUID(), 'R', [['delivery', metrics]], new Date().toISOString())
+  }
+
+  recordReference(metrics) {
+    if (!this.canWrite()) return
+    const counts = {}
+    for (const name of referenceFields) {
+      const n = metrics[name]
+      requireValue(Number.isSafeInteger(n) && n >= 0, 'invalid_reference_counts')
+      counts[name] = n
+    }
+    this.#append(randomUUID(), 'R', [['reference', counts]], new Date().toISOString())
   }
 
   enqueue(output, meta = {}) {
@@ -233,6 +245,9 @@ export class Journal {
       coalesce(sum(json_extract(payload,'$.deliveredCount')),0) AS entries,
       coalesce(sum(json_extract(payload,'$.deliveredBytes')),0) AS bytes
       FROM events WHERE at>=? AND kind='delivery'`).get(from)
+    const columns = referenceFields.map(key => `coalesce(sum(json_extract(payload,'$.${key}')),0) AS "${key}"`)
+    const references = this.db.prepare(`SELECT count(*) AS responses, ${columns.join(', ')}
+      FROM events WHERE at>=? AND kind='reference'`).get(from)
     const tasks = new Map()
     const feedback = []
     for (const row of rows) {
@@ -244,7 +259,8 @@ export class Journal {
     const complete = [...tasks.values()].filter(t => t.opportunity && t.decision && t.emit)
     const times = complete.map(t => t.cost?.elapsed_ms).filter(Number.isFinite).sort((a, b) => a - b)
     const percentile = p => times[Math.ceil(p * times.length) - 1] ?? null
-    return { from, delivered: { ...delivered }, traces: complete.length, incomplete: tasks.size - complete.length,
+    return { from, delivered: { ...delivered }, references: { ...references },
+      traces: complete.length, incomplete: tasks.size - complete.length,
       emitted: complete.filter(t => t.emit.status === 'sent').length, ack_unknown: complete.filter(t => !t.ack).length,
       read_evidence: complete.filter(t => t.read).length, action_evidence: complete.filter(t => t.action).length,
       fallback: complete.filter(t => t.decision.fallback).length, disagreements: complete.filter(t =>
