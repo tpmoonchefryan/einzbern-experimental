@@ -62,7 +62,7 @@ try {
 const records=workers.map(w=>JSON.parse(readFileSync(join(dest,w.arm+'.json'),'utf8')))
 assert.equal(records[0].sha,oldSha)
 assert.equal(records[1].sha,newSha)
-for(const key of ['levels','varied','bank','cold','recheck','delayMs','writes','selectedKind','readbacks'])
+for(const key of ['levels','varied','bank','cold','recheck','delayMs','writes','selectedKind','readbacks','fixture'])
   assert.deepEqual(records[0][key],records[1][key],key)
 const rows=records.flatMap(r=>r.rows)
 const percentile=(values,p)=>values.slice().sort((a,b)=>a-b)[Math.ceil(p*values.length)-1]

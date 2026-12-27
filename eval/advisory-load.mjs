@@ -2,8 +2,9 @@
 // Disposable devices only. Measures a burst of independent CLI clients, including failures.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -19,6 +20,10 @@ const bank=Number(process.env.EMX_LOAD_BANK??0)
 assert(Number.isSafeInteger(bank) && bank>=0 && bank<=8192)
 const cold=process.env.EMX_LOAD_COLD==='1'
 const recheck=process.env.EMX_LOAD_RECHECK==='1'
+const preset=process.env.EMX_LOAD_SEALED_X3
+const manifestHash=process.env.EMX_LOAD_MANIFEST_SHA
+assert(preset===undefined ? manifestHash===undefined :
+  mode==='W' && preset && /^[a-f0-9]{64}$/u.test(manifestHash))
 const writes=Number(process.env.EMX_LOAD_WRITES??1)
 assert(Number.isSafeInteger(writes) && writes>=1 && writes<=12)
 const delayMs=Number(process.env.EMX_LOAD_WRITE_DELAY??80)
@@ -80,6 +85,7 @@ async function checked(args, file) {
   return r.body
 }
 let service
+let fixture
 try {
   mkdirSync(cwd)
   const installed=await checked(['--version',resolve(archive).split('/').at(-1).replace('.community.tar.gz',''),'--archive',resolve(archive),'--sha256',sha,'--model-archive',resolve(models)],
@@ -87,11 +93,43 @@ try {
   const version=installed.current.version
   assert(installed.ok && installed.archiveSha256===sha &&
     resolve(archive).endsWith('/'+version+'.community.tar.gz'))
-  await checked(['init','--workspace',library,'--at',now(),'--project-name','Write lab','--project',cwd,'--cloud-hosted','false'])
+  if(preset){
+    // Only the synthetic, sealed copy is an input. No registry, identity, engine
+    // or path from the supplied workspace is reused by the disposable device.
+    const source=realpathSync(preset)
+    const receipt=JSON.parse(readFileSync(join(source,'verified.json')))
+    const raw=readFileSync(join(source,'manifest.json'))
+    assert(receipt.fixture==='sealed-x3-synthetic' && receipt.verified===true &&
+      receipt.digest===manifestHash && createHash('sha256').update(raw).digest('hex')===manifestHash)
+    const manifest=JSON.parse(raw)
+    assert(manifest.workspaceId===receipt.workspaceId && manifest.headEventHash===receipt.head &&
+      manifest.version===receipt.version && manifest.files.length===receipt.files)
+    const {materializeCopy}=await import(join(device,'engine',version,'emx/engine/recovery.mjs'))
+    materializeCopy(join(source,'Ether'),library,manifest)
+    const copy=join(home,'manifest.json')
+    writeFileSync(copy,raw,{flag:'wx'})
+    const checkedCopy=await checked(['snapshot-verify','--root',library,'--manifest',copy])
+    assert(checkedCopy.reasonCode==='SNAPSHOT_VERIFIED' && checkedCopy.files===receipt.files)
+    fixture={sha256:manifestHash,version:receipt.version,files:receipt.files}
+    const identity=join(device,'engine',version,'emx/.baselines/einzbern/dist/build/packages/core/src/device-identity.js')
+    const {readOrCreateDevice}=await import(identity)
+    const {device:writer}=await readOrCreateDevice({home:device,hostname:'synthetic-reader'})
+    // Enroll a fresh, disposable writer only on the verified scratch copy.
+    env.EINZBERN_LIBRARY_WRITER=JSON.stringify({root:library,home:device,deviceId:writer.deviceId,
+      libraryId:manifest.workspaceId,enroll:true})
+    const created=await checked(['project-create','--workspace',library,'--at',now(),'--external-key','PRJ-SYN-W-LOAD',
+      '--name','Write lab','--actor','owner:test'])
+    delete env.EINZBERN_LIBRARY_WRITER
+    const id=created.id??created.projectId??created.ids?.[0]
+    assert(id)
+    await checked(['library-register','--project',cwd,'--project-id',id,'--library',library,'--cloud-hosted','false','--at',now()])
+  }else{
+    await checked(['init','--workspace',library,'--at',now(),'--project-name','Write lab','--project',cwd,'--cloud-hosted','false'])
+  }
   const getState=()=>checked(['rule-list','--project',cwd])
   const project=(await getState()).projectId
   const flags=['--workspace',library,'--project-id',project]
-  await checked(['knowledge-init','--workspace',library,'--acknowledge-disposable','true'])
+  if(!preset)await checked(['knowledge-init','--workspace',library,'--acknowledge-disposable','true'])
   const card=await checked(['knowledge-create',...flags,'--at',now(),'--scope','project',
     '--external-key','LAB-RETRY','--role-scopes','-','--category','workflow','--kind','fact',
     '--tags','transfer','--subject','Batch transfer retry schedule','--summary','Batch transfer retry schedule',
@@ -199,7 +237,9 @@ try {
       return committed
     })():null
     const [done,committed]=await Promise.all([Promise.all(calls),change])
+    const endBurst=performance.now()
     const state=await getState(), after=state.headEventHash
+    const endProof=performance.now()
     assert(before && after && state.projectId===project)
     assert.equal(before!==after,changing)
     visible.set(after,prior+'#D1')
@@ -209,7 +249,10 @@ try {
     // Do not change the original result, replace an invalid reply, or repeat a mutation.
     const repeat=changing && recheck ? await Promise.all(done.map((r,i)=>
       r.valid && visible.has(r.head) ? advise(i) : null)) : null
+    const endRetry=performance.now()
     const stable=repeat ? await getState() : state
+    const readsMs={before:Math.round(begin-proofStart),after:Math.round(endProof-endBurst),
+      afterRetry:repeat?Math.round(performance.now()-endRetry):0}
     const totalMs=Math.round(performance.now()-proofStart)
     let index=0
     for(const {head,end,refs,...record} of done){
@@ -225,7 +268,7 @@ try {
           !next.refs.every(ref=>record.kind==='card'?ref===card.id:background.has(ref)||ref===prior+'#D1') ?
             'mismatch':'verified',
       }
-      rows.push({...record,n,changing,round,unexpected,overlappingPrior,validRefs,observedMs,totalMs,checked,
+      rows.push({...record,n,changing,round,unexpected,overlappingPrior,validRefs,observedMs,totalMs,readsMs,checked,
         evidence:!record.valid?'unverified':unexpected||!validRefs?'mismatch':changing?'changed':'verified'})
     }
     if (changing) {
@@ -310,7 +353,7 @@ try {
   const final=(await checked(['emx-warm','--wait'])).head
   assert.equal(final,(await getState()).headEventHash)
   assert(!existsSync(join(app,'events.sqlite')))
-  console.log(JSON.stringify({version,sha,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,rows}))
+  console.log(JSON.stringify({version,sha,fixture,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,rows}))
   // The paired parent must receive both full denominators before setting its exit status.
   if(!arm && (checks.some(c=>!c.valid) ||
       rows.some(r=>!r.valid || r.unexpected || r.validRefs===false || r.cardCorrect===false ||
