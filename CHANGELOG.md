@@ -13,6 +13,9 @@
 - Include the affected worker and operation in opt-in index diagnostics for warmup, recall and advice. Persistent event collection remains off by default.
 - Recheck the source inventory and binding before returning project card bodies. Use one complete workspace validation per supported read and retain separate governance and personal read rules.
 - Distinguish delivery, current body readback and noninteractive command checks in the handoff regression. Accept both spellings of the synthetic global option.
+- Check a close multilingual work and decision pair against every eligible heading. Reject optional high scores explained by a stronger title fragment in a complete, unambiguous group.
+- Separate decoded event shape checks from the complete stream chain pass for verified local readers. Compare every per-draft observation against both the project and the library.
+- Account for completion order, capture time and durable checkpoint commits independently in offline reviews. Check decision states inside the requested minutes.
 
 ## 6.0.0-experimental.4 (development)
 
