@@ -125,6 +125,12 @@ export class Resident {
           query.includes(execution.subject), 'invalid_request')
         request.subject = execution.subject
       }
+      const compare = execution?.compareGroups === true
+      if (compare) {
+        requireValue(slot === 'R' && mode === 'fusion' && !skip.length && !request.subject &&
+          query.length <= 384 && candidates.length > 12 && candidates.length <= 64, 'invalid_request')
+        request.compare_groups = true
+      }
       this.#prepared.delete(profile)
       const result = await this.#send({ id: randomUUID(), revision: this.#revision(slot, profile), profile,
         bundle, request, scope, mode, generation, skip })
@@ -140,7 +146,7 @@ export class Resident {
         delete result.order
         delete result.scores
       }
-      const validated = validatePrediction({ ...row, candidates: pool }, result, bundle)
+      const validated = validatePrediction({ ...row, candidates: pool, compare_groups: compare }, result, bundle)
       this.#prepared.set(profile, { slot, scope, candidates, generation, mode })
       return validated
     }

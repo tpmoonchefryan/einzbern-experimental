@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { currentComparison, fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
+import { comparisonLinks, currentComparison, fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -32,9 +32,11 @@ export async function decide(generation, runtime, req, start = performance.now()
   const id = randomUUID()
   const scope = workspaceId + '/' + projectId
   const mode = projectedMode(slot, kind, runtime.readPolicy)
-  const compare = read && mode === 'fusion' && !hard.named.length && !hard.pins.length &&
-    pool.length >= 3 && pool.length <= 12 && query.length <= 384
-  const job = compare ? { ...execution, subject: querySubject(query) ?? query } : execution
+  const eligible = read && mode === 'fusion' && !hard.named.length && !hard.pins.length && query.length <= 384
+  const compare = eligible && pool.length >= 3 && pool.length <= 12
+  const groups = eligible && limit >= 2 && pool.length > 12 && comparisonLinks(generation, hard)
+  const job = compare ? { ...execution, subject: querySubject(query) ?? query }
+    : groups ? { ...execution, compareGroups: true } : execution
   const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind,
     ...(job ? [job] : []))
   const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
@@ -86,10 +88,12 @@ export async function decide(generation, runtime, req, start = performance.now()
         retry = { abstain: next.abstain, elapsed_ms: next.elapsed_ms, mode: 'subject' }
       }
     }
-    if (!recovery && compare) {
-      const current = currentComparison(evidence, generation, hard, n)
+    if (!recovery && (compare || groups)) {
+      const current = currentComparison(groups ? prediction.group_scores : evidence, generation, hard, n, groups || undefined)
       if (current) {
-        const packed = deliver(generation.hits, hard, current.refs, header.perPromptBytes, limit)
+        // Both items must fit before proposing the optional pair. The final
+        // delivery below always runs the original mandatory-link checks.
+        const packed = deliver(generation.hits, { pins: [], links: new Map() }, current.refs, header.perPromptBytes, limit)
         if (current.refs.slice(0, 2).every(ref => packed.refs.includes(ref))) recovery = current
       }
     }

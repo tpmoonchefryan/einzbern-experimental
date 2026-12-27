@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { prepare } from '../engine/generation.mjs'
+import { decide } from '../policies/resident.mjs'
+import { modelInput, validatePrediction } from '../runtime/contract.mjs'
+
+const query = 'How does the visitor check in?'
+const work = 'work:0', current = 'minutes:0#D1', note = 'knowledge:0'
+
+function rows(size, linked = true) {
+  const group = i => {
+    const key = 'LAB-TICKET-' + i
+    const event = 'minutes:' + i, past = 'minutes:old' + i
+    const title = i === 0 ? '确认来访登记要求' : i === 1 ? '确认来访离开要求' : '租赁设备申请安排' + i
+    return [
+      { ref:'work:' + i, kind:'work', key, title, recordKind:'Initiative', decidedIn:[linked ? past : event] },
+      { ref:event + '#D1', kind:'minutes', key:'CURRENT-' + i, title:'执行说明' },
+      { ref:'knowledge:' + i, kind:'card', key:'NOTE-' + i, title:'记录接待人 [' + key + ']', scope:'project' },
+      { ref:'minutes:review' + i + '#D1', kind:'minutes', key:'REVIEW-' + i, title:'下次例会' },
+      ...(linked ? [{ ref:past + '#D1', kind:'minutes', key:'PAST-' + i,
+        title:'旧作法', status:'obsolete', successor:event + '#D1' }] : []),
+    ]
+  }
+  return Array.from({ length:size }, (_, i) => group(i)).flat()
+    .map(row => ({ status:'valid', revision:'1', text:row.title, ...row }))
+}
+
+function measurement(visible) {
+  const values = [.43, .36, .22, .04, .34, .29, .16, .03]
+  return visible.map(({ ref }, i) => ({ ref, score:values[i] ?? .01, background_rms:.08, background_peak:.14 }))
+    .sort((a, b) => b.score - a.score)
+}
+
+async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = x => x } = {}) {
+  const gen = prepare({ pool, projectId:'p', workspaceId:'w',
+    header:{ headEventHash:'h', perPromptBytes:budget } }, () => true)
+  let invoked = false
+  const runner = { readPolicy:'fusion', projected:async (slot, scope, records, input, at, id, skip, kind, options) => {
+    const complete = options?.compareGroups === true
+    invoked ||= complete
+    const evidence = measurement(records)
+    return { abstain:true, reason_code:'NO_TERM_SUPPORT', ranked:evidence,
+      cross_language:evidence.slice(0, 12), ...(complete ? { group_scores:change(evidence) } : {}) }
+  } }
+  const result = await decide(gen, runner, { slot:'R', query:prompt, limit })
+  return { invoked, ...result }
+}
+
+test('compare all work, decision and note roles only for bounded, eligible projects', async () => {
+  for (const linked of [true, false]) for (const size of [4, 8, 16]) {
+    const pool = rows(size, linked)
+    const first = await trial(pool)
+    assert(first.invoked)
+    assert.deepEqual(first.result.refs, [current, work, note])
+    assert.deepEqual(first.trace.mandatory, [])
+    assert.equal(first.trace.model.selection, linked ? 'cross_language_comparison' : 'cross_language_current')
+    assert.deepEqual((await trial(pool, { limit:2 })).result.refs, [current, work])
+    assert.deepEqual((await trial(pool, { budget:1 })).result.refs, [])
+    assert.deepEqual((await trial(pool, { budget:Buffer.byteLength(first.response.context[0]) })).result.refs, [])
+    assert.deepEqual((await trial(pool, { change:() => undefined })).result.refs, [])
+    assert.deepEqual((await trial(pool, { change:items => items.slice(0, -1) })).result.refs, [])
+    const other = r => r.ref === 'knowledge:' + (size - 1) ? { ...r, score:.214 } : r
+    assert.deepEqual((await trial(pool, { change:items => items.map(other).sort((a, b) => b.score - a.score) })).result.refs, [])
+    const pin = await trial(pool, { prompt:'Please check LAB-TICKET-0' })
+    assert.equal(pin.invoked, false)
+    assert.deepEqual(pin.trace.mandatory, linked ? [work, current] : [work])
+  }
+})
+
+test('avoid extra scores on ineligible inputs, user cards, ambiguous or missing links', async () => {
+  const pool = rows(4)
+  assert(!(await trial(rows(17))).invoked)
+  assert(!(await trial(pool, { limit:1 })).invoked)
+  assert(!(await trial(pool, { prompt:'a'.repeat(385) })).invoked)
+  for (const override of [{ scope:'user' }, { title:'Incomplete' }, { decidedIn:['minutes:0'] }])
+    assert(!(await trial(pool.map(row => row.ref === note ? { ...row, ...override } : row))).invoked)
+  for (const decidedIn of [[], ['minutes:unknown'], ['minutes:0'], ['minutes:old1'], ['minutes:old0','minutes:old1']])
+    assert(!(await trial(pool.map(row => row.ref === work ? { ...row, decidedIn } : row))).invoked)
+  const older = pool.find(row => row.status === 'obsolete')
+  assert(!(await trial([...pool, { ...older, ref:'minutes:old0#D2' }])).invoked)
+})
+
+test('the auxiliary score table must cover exactly the authorized set in score order', () => {
+  const candidates = rows(4, false)
+  const request = { candidates, trace_id:'trace', slot:'R', compare_groups:true,
+    input_text:query, as_of:'2026-01-01T00:00:00Z' }
+  assert(!Object.hasOwn(modelInput(request), 'compare_groups'))
+  const group = measurement(candidates)
+  const output = { trace_id:'trace', slot:'R', bundle_id:'v', elapsed_ms:2,
+    ranked:candidates.map(r => ({ ...r, score:1 })), abstain:true, reason_code:'NO_TERM_SUPPORT',
+    cross_language:group.slice(0,12), group_scores:group }
+  const bad = (a, b) =>
+    assert.throws(() => validatePrediction({ ...request, ...a }, { ...output, ...b }, 'v'), /invalid_group_evidence/)
+  assert.equal(validatePrediction(request, output, 'v'), output)
+  bad({ compare_groups:false }, {})
+  bad({ candidates:[{ ...candidates[0], status:'obsolete' }, ...candidates.slice(1)] }, {})
+  bad({}, { abstain:false, cross_language:undefined })
+  for (const item of [{ ref:'invented' }, { score:Infinity }, { background_rms:0 },
+    { background_peak:2 }, { text:'forbidden' }, { ref:group[1].ref }])
+    bad({}, { group_scores:[{ ...group[0], ...item }, ...group.slice(1)] })
+  for (const group_scores of [null, group.toReversed(), group.slice(1), [...group,group[0]]])
+    bad({}, { group_scores })
+  assert.throws(() => validatePrediction(request, { ...output, cross_language:group }, 'v'), /invalid_semantic_evidence/)
+})

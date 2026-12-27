@@ -8,6 +8,7 @@
 - Bound SQLite contention on local vector indexes, report separate index failures and re-prime idle workers on a full warm. No automatic retry for corrupt cache rows.
 - Reject changed Linux file identities and restart an inventory after safe local replacement. Retain mandatory mount, ownership, file type and link checks.
 - Compare competing linked work items by role, check the title separately from the summary and allow a fourth-ranked tagged project note in a free slot.
+- Compare fully scored groups in projects with up to 64 eligible records. Require distinct current decisions and independent project notes. Preserve the original top-12 path for individual records.
 - Reduce repeated encoding and timestamp parsing during verified CLI reads. Measure W command, batch and same-draft recheck times separately.
 - Include the affected worker and operation in opt-in index diagnostics for warmup, recall and advice. Persistent event collection remains off by default.
 - Recheck the source inventory and binding before returning project card bodies. Use one complete workspace validation per supported read and retain separate governance and personal read rules.

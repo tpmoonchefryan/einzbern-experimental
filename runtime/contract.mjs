@@ -117,6 +117,21 @@ export function validatePrediction(request, output, expectedBundle) {
         (!i || item.score <= evidence[i - 1].score)) &&
       new Set(evidence.map(item => item.ref)).size === evidence.length, 'invalid_semantic_evidence')
   }
+  // This private extension cannot enlarge the ordinary top-12 decision,
+  // carry new links, or return a subset that omits a competitor.
+  if (output.group_scores !== undefined) {
+    const scores = output.group_scores
+    requireValue(request.slot === 'R' && request.compare_groups === true &&
+      output.abstain && output.reason_code === 'NO_TERM_SUPPORT' && Array.isArray(scores) &&
+      scores.length > 12 && scores.length <= 64 && scores.length === candidates.size &&
+      request.candidates.every(row => row.status === 'valid') &&
+      scores.every((item, i) => ranked.has(item?.ref) && Object.keys(item).length === 4 &&
+        Number.isFinite(item.score) && Math.abs(item.score) <= 1.000001 &&
+        Number.isFinite(item.background_peak) && Math.abs(item.background_peak) <= 1.000001 &&
+        Number.isFinite(item.background_rms) && item.background_rms >= .05 && item.background_rms <= 1.000001 &&
+        (!i || item.score <= scores[i - 1].score)) &&
+      new Set(scores.map(item => item.ref)).size === scores.length, 'invalid_group_evidence')
+  }
   const selected = output.conformal_selected_refs
   if (selected !== undefined) {
     requireValue(Array.isArray(selected) && selected.every(ref => ranked.has(ref)) &&

@@ -287,6 +287,11 @@ class Retriever:
                                            [self.query_prefix + t for t in texts], min(self.length, 320))
                 extra["cross_language"] = cross_language.evidence(
                     req["input_text"], query[0], dense, candidates, encode, semantic_cache, req.get("subject"))
+                if generation and req.get("compare_groups") is True:
+                    scores = cross_language.evidence(
+                        req["input_text"], query[0], dense, candidates, encode, semantic_cache, complete=True)
+                    if scores:
+                        extra["group_scores"] = scores
             if req["slot"] == "W":
                 extra["matched_refs"] = [lexical_index.rows[i]["ref"] for i in matches]
             extra["unsupported"] = abstain

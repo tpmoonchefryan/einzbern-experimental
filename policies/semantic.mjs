@@ -70,7 +70,7 @@ function rivals(left, right) {
 // non-overlapping links from the engine. An extra, unaccounted card or a
 // competing free-standing decision makes this form of recovery ineligible.
 function linkedComparison(evidence, pool, hits, links, slots) {
-  if (slots < 2 || evidence.length !== pool.length || pool.length > 12 ||
+  if (slots < 2 || evidence.length !== pool.length || pool.length > 64 ||
       !contrast(evidence[0], 3.5, .12) || evidence[0].score < .28) return
   const work = pool.filter(r => r.kind === 'work')
   if (work.length < 2 || new Set(work.map(w => w.key)).size !== work.length) return
@@ -205,29 +205,47 @@ export function semanticChoice(evidence, pool, links, slots) {
   }
 }
 
-// A direct link to a current minute does not make it a mandatory successor.
-// Compare only complete small groups. A whole minute with multiple clauses
-// is ambiguous even if only one clause is currently visible.
-export function currentComparison(evidence, generation, hard, slots) {
+// Establish eligibility before requesting more than the initial 12 scores.
+// Only the engine can identify the target clause. No relationship or
+// authority is inferred from an embedding, and no new pin is created.
+export function comparisonLinks(generation, hard) {
   const { pool, eligible } = generation
-  if (!evidence?.length || slots < 2 || eligible.length > 12 || evidence.length !== eligible.length ||
-      hard.pins.length || hard.named.length || hard.unresolved.length || hard.links.size ||
-      fragmentOnly(evidence)) return
+  if (eligible.length > 64 || hard.pins.length || hard.named.length || hard.unresolved.length ||
+      eligible.some(item => item.scope === 'user' || item.status !== 'valid')) return
   const work = eligible.filter(r => r.kind === 'work')
-  if (work.length < 2) return
-  const hits = new Map(evidence.map(r => [r.ref, r]))
-  if (hits.size !== eligible.length || !eligible.every(r => hits.has(r.ref))) return
-  const direct = new Map()
+  const linked = hard.links.size > 0
+  if (work.length < 2 || eligible.filter(r => r.kind === 'card').length !== work.length ||
+      (linked && (eligible.length <= 12 || hard.links.size !== work.length))) return
+  const groups = new Map(), used = new Set()
   for (const item of work) {
     const card = localCard(eligible, item)
-    if (!card || !tagged(card, item) || card.decidedIn?.length || item.decidedIn?.length !== 1) return
+    if (!card || !tagged(card, item) || card.decidedIn?.length || used.has(card.ref) ||
+        item.decidedIn?.length !== 1) return
     const target = item.decidedIn[0]
     if (typeof target !== 'string' || !target.startsWith('minutes:')) return
+    // A reference to an entire minute must resolve to one clause, including
+    // excluded records. A direct link is optional even if the clause is live.
     const clauses = pool.filter(r => r.kind === 'minutes' &&
       (r.ref === target || r.ref.split('#')[0] === target))
-    if (clauses.length !== 1 || clauses[0].status !== 'valid' || !hits.has(clauses[0].ref)) return
-    direct.set(item.ref, [clauses[0].ref])
+    if (clauses.length !== 1 || clauses[0].status !== (linked ? 'obsolete' : 'valid')) return
+    const refs = linked ? hard.links.get(item.ref) : [clauses[0].ref]
+    if (refs?.length !== 1 || used.has(refs[0]) ||
+        !eligible.some(row => row.ref === refs[0] && row.kind === 'minutes')) return
+    used.add(card.ref)
+    used.add(refs[0])
+    groups.set(item.ref, refs)
   }
-  const choice = linkedComparison(evidence, eligible, hits, direct, slots)
-  if (choice) return { refs: choice.refs, reason: 'cross_language_current' }
+  return groups
+}
+
+export function currentComparison(evidence, generation, hard, slots, groups) {
+  const { eligible } = generation
+  if (!evidence?.length || slots < 2 || evidence.length !== eligible.length || fragmentOnly(evidence)) return
+  const links = groups ?? comparisonLinks(generation, hard)
+  if (!links) return
+  const hits = new Map(evidence.map(r => [r.ref, r]))
+  if (hits.size !== eligible.length || !eligible.every(r => hits.has(r.ref))) return
+  const choice = linkedComparison(evidence, eligible, hits, links, slots)
+  if (choice) return { refs: choice.refs,
+    reason: hard.links.size ? 'cross_language_comparison' : 'cross_language_current' }
 }

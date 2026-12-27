@@ -116,15 +116,19 @@ class CrossLanguage:
             margin += full - float(np.max(variants @ base))
         return round(margin, 6)
 
-    def evidence(self, text, query, dense, candidates, encode, cache, focus=None):
+    def evidence(self, text, query, dense, candidates, encode, cache, focus=None, *, complete=False):
         source = language(text)
         if source is None:
             return []
         target = 1 - source
-        top = np.argsort(-dense, kind="stable")[:12]
+        if complete and not 12 < len(candidates) <= 64:
+            return []
+        top = np.argsort(-dense, kind="stable")
+        if not complete:
+            top = top[:12]
         subset = [candidates[i] for i in top
                   if candidates[i]["status"] == "valid" and language(candidates[i]["text"]) == target]
-        if not subset:
+        if not subset or (complete and len(subset) != len(candidates)):
             return []
         if self.means is None:
             anchors = [encode(list(side)) for side in zip(*REFERENCE)]
@@ -152,6 +156,10 @@ class CrossLanguage:
                           "background_rms": round(float(scale), 6)}
                          for row, score, peak, scale in zip(subset, scores, peaks, scales, strict=True)),
                         key=lambda item: -item["score"])
+        # An exhaustive score table is independent of ordinary top-12
+        # evidence. It may only be used to compare complete linked groups.
+        if complete:
+            return result
         # Strong independent agreement must beat the full pool, including the other script.
         if len(top) > 1 and result[0]["ref"] == candidates[top[0]]["ref"]:
             result[0]["dense"] = round(float(dense[top[0]]), 6)

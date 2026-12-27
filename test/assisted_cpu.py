@@ -108,6 +108,40 @@ class AssistedScores(unittest.TestCase):
         ]:
             self.assertIsNone(subject(a, b, side))
 
+    def test_complete_evidence_is_bounded_separate_and_all_or_empty(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        worker = semantic.CrossLanguage()
+        rows = [{"status": "valid", "ref": str(i), "text": f"Procedure for returning a rental bicycle {i}"}
+                for i in range(65)]
+        calls = []
+
+        def encode(texts):
+            calls.extend(texts)
+            return np.array([[1., 0.] if s.startswith("Procedure") else [0., 0.] for s in texts])
+
+        def run(items, complete=True):
+            return worker.evidence("租借的自行车归还流程", np.array([1., 0.]),
+                                   -np.arange(len(items), dtype=float), items, encode, cache,
+                                   complete=complete)
+
+        cache = {}
+        self.assertEqual(run(rows), [])
+        self.assertEqual(run(rows[:12]), [])
+        for change in [{"text": "不同语言混合的条目"}, {"status": "withdrawn"}, {"text": "Short"}]:
+            self.assertEqual(run(rows[:63] + [{**rows[63], **change}]), [])
+        self.assertFalse(calls)
+        short = run(rows[:64], False)
+        self.assertEqual(len(short), 12)
+        all_scores = run(rows[:64])
+        self.assertEqual([row["ref"] for row in all_scores], [str(i) for i in range(64)])
+        for row in all_scores:
+            self.assertEqual(set(row), {"ref", "score", "background_peak", "background_rms"})
+        self.assertEqual(run(rows[:64], False), short)
+        self.assertEqual(run(rows[:13]), all_scores[:13])
+        self.assertEqual(sum(t.startswith("Procedure") for t in calls), 64)
+
     def test_shared_topic_numeric_contrast_is_ephemeral_and_scoped(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
         semantic = importlib.util.module_from_spec(spec)
