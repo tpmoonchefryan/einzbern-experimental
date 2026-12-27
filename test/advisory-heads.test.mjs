@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assessInterval, observeHead, summarizeIntervals } from '../eval/advisory-heads.mjs'
+import { assessInterval, auditSuggestion, observeHead, summarizeAudits, summarizeIntervals } from '../eval/advisory-heads.mjs'
 
 const heads = new Map(['a','b','c','d'].map(k => [k,k]))
 const call = (before, head, after, valid = true, validRefs = true) => assessInterval({
@@ -52,4 +52,40 @@ test('rechecks retain failures and count their actual readbacks and time', () =>
   for (const bad of [{}, { ...group[0], ms:1 }, { ...group[1], checked:null },
     { ms:22, interval:{ first:same, elapsedMs:0 } }])
     assert.throws(() => summarizeIntervals([group[0], bad]))
+})
+
+test('each logical W draft has a terminal receipt and only its final compliant read-only recheck is queued', () => {
+  const verified = { evidence:'verified', status:0, reason:'ok', contentCorrect:true }
+  const changed = { ...verified, evidence:'changed' }
+  const make = (attempts, id='one', kind='minutes') => auditSuggestion({ id, kind, attempts })
+  const good = make([changed, changed, verified])
+  assert.equal(good.terminal, 'verified')
+  assert.equal(good.selectedAttempt, 3)
+  assert.equal(good.readOnlyRechecks, 2)
+  assert.equal(good.actualWrites, 0)
+  assert.equal(good.first.result, 'cross_write_pending')
+  assert.equal(good.last.result, 'verified')
+  for (const [edit, terminal] of [
+    [{ bindingChanged:true, evidence:'mismatch' }, 'binding_changed'],
+    [{ status:1, reason:'outside_linux_lab' }, 'execution_failed'],
+    [{ status:'SIGKILL', reason:'publish_unknown' }, 'execution_failed'],
+    [{ evidence:'mismatch' }, 'wrong_head'],
+    [{ evidence:'mismatch', headMismatch:false, contentCorrect:false }, 'content_error'],
+    [{ evidence:'missing' }, 'unverifiable'],
+    [{ evidence:'invalid' }, 'unverifiable'],
+  ]) {
+    const first = { ...verified, ...edit }
+    const report = make([first, verified])
+    assert.equal(report.terminal, terminal)
+    assert.equal(report.enqueue, false)
+    assert.equal(report.selectedAttempt, null)
+    assert.deepEqual(report.first, { ...first, attempt:1, result:terminal })
+  }
+  assert.equal(make([changed]).terminal, 'cross_write_pending')
+  assert.equal(make([changed, changed]).enqueue, false)
+  assert.throws(() => make([changed, changed, changed, verified]))
+  const report = summarizeAudits([good, make([{ ...verified, status:1 }], 'two', 'card')])
+  assert.deepEqual(report, { logicalDrafts:2, commands:4, readOnlyRechecks:2, actualWrites:0, queued:1,
+    byKind:{ minutes:{ verified:1 }, card:{ execution_failed:1 } } })
+  assert.throws(() => summarizeAudits([good, good]))
 })

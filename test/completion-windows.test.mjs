@@ -6,6 +6,8 @@ import { completionWindows } from '../eval/completion-windows.mjs'
 const cut = (seq, ...completedCaseIds) => ({ type:'cut', seq, completedCaseIds })
 const ends = (id, pass = true) => [...'ABCD'].map(arm => ({ type:'end', case:id, arm, passed:pass,
   tokens:0, rework:0, violations:pass ? [] : ['obsolete'], evidence:'f'.repeat(64) }))
+const request = (id, arm, tag) => ({ type:'request', case:id, arm, slot:'R', route:'model',
+  trace:String(tag).padStart(64,'0'), head:'a'.repeat(64), ms:1 })
 
 test('late finishers enter exactly once even when out of order across three cuts', async () => {
   const slow = ends(628, false), late = ends(1090)
@@ -34,4 +36,18 @@ test('refuse incomplete, duplicate, forged or regressing reports', async () => {
   for (const invalid of [{ raw:'no' }, { arm:'E' }, { case:1.2 }, { evidence:'bad' },
     { violations:['other'] }, { violations:['guard','guard'] }, { passed:1 }])
     await assert.rejects(completionWindows([{ ...first[0], ...invalid },...first.slice(1),cut(1,1)]))
+})
+
+test('count actual calls separately from completed cases and from their completion window', async () => {
+  const result = await completionWindows([
+    request(1,'D',1), request(2,'D',2), request(3,'D',3),
+    ...ends(2), cut(1,2), request(1,'D',4), ...ends(1), cut(2,1,2),
+  ])
+  assert.deepEqual(result.map(row => [row.window.n, row.window.calls.D, row.window.caseCalls.D,
+    row.cumulative.calls.D, row.cumulative.caseCalls.D, row.partial]), [[1,3,1,3,1,2],[1,1,2,4,3,1]])
+  assert.equal(result.reduce((sum,row) => sum + row.window.calls.D, 0), 4)
+  const duplicate = request(1,'D',1)
+  await assert.rejects(completionWindows([duplicate,duplicate,cut(1)]), /duplicate request/)
+  await assert.rejects(completionWindows([...ends(1),duplicate,cut(1,1)]), /after arm end/)
+  await assert.rejects(completionWindows([request(1,'A',1),cut(1)]), /request identity/)
 })

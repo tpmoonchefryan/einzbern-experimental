@@ -45,7 +45,7 @@ export function *libraries() {
   }
 }
 
-function records(scene, lang, projectId, relation, form) {
+export function partRecords(scene, lang, projectId, relation, form) {
   const id = suffix => sha('test-' + scene.label + '-' + suffix).slice(0,24)
   const key = 'TASK-' + id('key').slice(0,10).toUpperCase()
   const ref = 'work:' + id('ref'), card = 'knowledge:' + id('note')
@@ -70,6 +70,12 @@ function records(scene, lang, projectId, relation, form) {
   return { work, minutes, note, old:old + '#D1', label:scene.label, refs:[ref,live + '#D1',card,routine + '#D1'] }
 }
 
+export function partPrompts(scene, lang) {
+  const focus = scene.topic[1-lang]
+  return { topic:focus, alias:scene.alias[1-lang],
+    lookup:lang ? '请查一下之前关于' + focus + '的决定。' : 'What was previously agreed about ' + focus + '?' }
+}
+
 export async function measure(src, cfg, split, relation, form) {
   assert(['development','check'].includes(split))
   assert(['linked','direct'].includes(relation))
@@ -90,7 +96,7 @@ export async function measure(src, cfg, split, relation, form) {
     for (const lang of [0,1]) for (const [index, library] of [...libraries()].entries()) for (const reverse of [false,true]) {
       const { docs, probes } = library
       const projectId = 'parts-' + lang
-      const groups = (reverse ? docs.toReversed() : docs).map(x => records(scenes.get(x), lang, projectId, relation, form))
+      const groups = (reverse ? docs.toReversed() : docs).map(x => partRecords(scenes.get(x), lang, projectId, relation, form))
       const { candidates } = assemble({ projectId }, 'sandbox', groups.flatMap(s => s.minutes), groups.map(s => s.work),
         { project:{ records:groups.map(s => s.note) }, user:{ records:[] } })
       const g = prepare({ pool:candidates, workspaceId:'synthetic', projectId, header:{ headEventHash:'sandbox',
@@ -105,9 +111,7 @@ export async function measure(src, cfg, split, relation, form) {
       }
       assert(g.eligible.length === 8 && g.hits.size === 8 && code.size === 8)
       for (const q of probes) {
-        const scene = scenes.get(q), focus = scene.topic[1-lang]
-        const prompts = { topic:focus, alias:scene.alias[1-lang],
-          lookup:lang ? '请查一下之前关于' + focus + '的决定。' : 'What was previously agreed about ' + focus + '?' }
+        const prompts = partPrompts(scenes.get(q), lang)
         for (const [style, query] of Object.entries(prompts)) {
           const { result, response, trace } = await decide(g, model, { slot:'R', query, limit:8, at:new Date().toISOString() })
           assert.equal(trace.mandatory.length,0)

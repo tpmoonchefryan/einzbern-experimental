@@ -10,7 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 process.umask(0o077)
-const [file, hash, models] = process.argv.slice(2)
+const [file, hash, models, installer] = process.argv.slice(2)
 assert(file && models && /^[0-9a-f]{64}$/u.test(hash))
 const archive = resolve(file)
 const version = archive.split('/').at(-1).replace('.community.tar.gz', '')
@@ -51,7 +51,7 @@ try {
   mkdirSync(cwd)
   writeFileSync(loader, fake)
   const install = await call(['--version',version,'--archive',archive,'--sha256',hash,'--model-archive',resolve(models)],
-    resolve(import.meta.dirname,'../skill/mana-orchestrate/scripts/install.mjs'))
+    installer ? resolve(installer) : resolve(import.meta.dirname,'../skill/mana-orchestrate/scripts/install.mjs'))
   assert(install.ok && install.archiveSha256 === hash && install.current.version === version)
   await call(['init','--workspace',library,'--project',cwd,'--at',now(),'--project-name','Socket checks','--cloud-hosted','false'])
   const info = () => call(['rule-list','--project',cwd])

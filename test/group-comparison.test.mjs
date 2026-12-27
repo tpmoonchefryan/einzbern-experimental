@@ -132,6 +132,10 @@ test('one independent veto for the chosen pair, never for a pin or the next grou
     const verify = (subject, title) => { calls.push([subject, title]); return .025 }
     const hit = await trial(pool, { verify })
     assert.deepEqual(hit.result.refs, [current, work, note])
+    assert.deepEqual(hit.trace.model.comparison, { required:true, accepted:true, reason:'confirmed',
+      alternatives:size - 1, score:.41, margin:.025, alignment:.1,
+      strongestAlternative:.11 })
+    assert(!JSON.stringify(hit.trace.model.comparison).includes(query))
     assert.deepEqual(calls, [[query, '确认来访登记要求']])
     for (const score of [null, undefined, -.3, 0, .024999, 3, NaN, Infinity, '1']) {
       const miss = await trial(pool, { verify:() => score })

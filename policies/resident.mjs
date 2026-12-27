@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { challengeFor, comparisonLinks, comparisonTitle, confirmedComparison, currentComparison,
+import { challengeFor, comparisonLinks, comparisonTitle, comparisonVerdict, currentComparison,
   fragmentOnly, leadingGroup, relatedNote, semanticChoice, unsupportedTerm } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
@@ -59,6 +59,7 @@ export async function decide(generation, runtime, req, start = performance.now()
     chosen = ranked.filter(ref => matched.has(ref))
   }
   let retry
+  let comparison
   const retryable = (mode === 'assisted' && prediction.reason_code === 'ABSTAIN') ||
     (mode === 'fusion' && prediction.reason_code === 'NO_TERM_SUPPORT')
   if (read && retryable && n && !hard.named.length && prediction.abstain) {
@@ -125,8 +126,18 @@ export async function decide(generation, runtime, req, start = performance.now()
         ? await runtime.comparisonEvidence?.(subject, title, others, execution, challenge.minimumLead,
           { scope, pool }) : null
       const fragment = Number.isFinite(proof?.margin) && proof.margin <= -.01
-      if (challenge.required ? !confirmedComparison(recovery, title, proof, others)
-        : fragment || unsupportedTerm(proof)) {
+      const verdict = challenge.required ? comparisonVerdict(recovery, title, proof, others)
+        : { accepted:!fragment && !unsupportedTerm(proof),
+            reason:fragment ? 'fragment_counterevidence' : unsupportedTerm(proof) ? 'term_alignment'
+              : proof == null ? 'counterevidence_unavailable' : 'no_counterevidence' }
+      // Keep only bounded scores and a gate outcome. No query, heading or
+      // source body is retained in the comparison diagnostic.
+      const measured = (value, bound) => Number.isFinite(value) && Math.abs(value) <= bound ? value : null
+      comparison = { required:challenge.required, ...verdict, alternatives:others.length,
+        score:measured(proof?.score, 1.000001), margin:measured(proof?.margin, 2.000002),
+        alignment:measured(proof?.alignment, 2.000002),
+        strongestAlternative:proof?.others?.length ? measured(Math.max(...proof.others), 1.000001) : null }
+      if (!verdict.accepted) {
         recovery = undefined
         focus = challenge.required ? 'cross_language_unconfirmed'
           : fragment ? 'cross_language_fragment' : 'cross_language_alignment'
@@ -150,7 +161,7 @@ export async function decide(generation, runtime, req, start = performance.now()
     result = { suggestions: chosen }
     response = { ...result, headEventHash: header.headEventHash, governanceReview: header.governanceReview }
   }
-  const model = { ...prediction, retry, selected: chosen, mode, selection: focus ?? 'ranked', result,
+  const model = { ...prediction, retry, ...(comparison && { comparison }), selected: chosen, mode, selection: focus ?? 'ranked', result,
     reason: prediction.reason_code, teacher_arm: 'unknown', probability: prediction.abstain_probability }
   requireValue(generation.valid(), 'snapshot_changed')
   const trace = {

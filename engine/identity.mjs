@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { join, resolve } from 'node:path'
 import { readUserCrestPath } from '../.baselines/einzbern/dist/build/packages/core/src/machine-settings.js'
 import { requireValue } from '../runtime/contract.mjs'
+import { darwinContentDigest } from './source-digest.mjs'
 
 const stats = { bigint: true, throwIfNoEntry: false }
 function same(a, b) {
@@ -15,6 +16,7 @@ function same(a, b) {
 // Only used across process restarts. A metadata fingerprint is not proof
 // that a previously validated projection matches today's local source.
 function contentDigest(paths, proof) {
+  if (process.platform === 'darwin') return darwinContentDigest(paths, proof)
   const hash = createHash('sha256').update(proof.key)
   const buffer = Buffer.allocUnsafe(256 * 1024)
   for (const [path, entry] of paths) {

@@ -11,6 +11,9 @@ function localCard(pool, work) {
   if (!work.key || work.key.length < 6) return
   const related = pool.filter(c => c.status === 'valid' && c.kind === 'card' &&
     c.scope === 'project' && c.title?.split(/[^A-Za-z0-9_:-]+/u).includes(work.key))
+  // A card with its own decision relation is not an independent vote for
+  // the work's decision. Do not silently drop that relation to rescue a pair.
+  if (related.some(c => c.decidedIn?.length)) return
   if (related.length === 1 && !repeatsWork(related[0], work)) return related[0]
 }
 
@@ -332,18 +335,31 @@ export function unsupportedTerm(proof) {
   return Number.isFinite(proof?.alignment) && proof.alignment < .10
 }
 
-export function confirmedComparison(choice, title, proof, alternatives) {
-  if (!Number.isFinite(proof?.alignment) || proof.alignment > 2.000002 || unsupportedTerm(proof)) return false
-  if (!Number.isFinite(proof?.margin) || proof.margin < minimumLead || proof.margin > 2.000002) return false
+export function comparisonVerdict(choice, title, proof, alternatives) {
+  if (!Number.isFinite(proof?.alignment) || proof.alignment > 2.000002)
+    return { accepted:false, reason:'alignment_unavailable' }
+  if (unsupportedTerm(proof)) return { accepted:false, reason:'term_alignment' }
+  if (!Number.isFinite(proof?.margin) || proof.margin > 2.000002)
+    return { accepted:false, reason:'fragment_unavailable' }
+  if (proof.margin < minimumLead) return { accepted:false, reason:'fragment_lead' }
   const { score, others } = proof
   if (!Number.isFinite(score) || Math.abs(score) > 1.000001 ||
       !Array.isArray(others) || !others.length || others.length !== alternatives.length ||
-      !others.every(s => Number.isFinite(s) && Math.abs(s) <= 1.000001)) return false
+      !others.every(s => Number.isFinite(s) && Math.abs(s) <= 1.000001))
+    return { accepted:false, reason:'title_scores_unavailable' }
   const next = Math.max(...others)
   // Agreements in the summaries cannot break a tie in the isolated titles.
-  if (Math.round((score - next) * 1e6) < minimumLead * 1e6) return false
-  if (choice.reason !== 'cross_language_headings') return true
+  if (Math.round((score - next) * 1e6) < minimumLead * 1e6)
+    return { accepted:false, reason:'title_lead' }
+  if (choice.reason !== 'cross_language_headings') return { accepted:true, reason:'confirmed' }
   // A distant, unrelated title is not evidence for the requested operation.
   // Reject all tied second places unless each is a genuine rival.
-  return score >= .40 && others.every((s, i) => s !== next || rivals(title, alternatives[i]))
+  if (score < .40) return { accepted:false, reason:'heading_floor' }
+  if (!others.every((s, i) => s !== next || rivals(title, alternatives[i])))
+    return { accepted:false, reason:'unrelated_runner_up' }
+  return { accepted:true, reason:'confirmed' }
+}
+
+export function confirmedComparison(choice, title, proof, alternatives) {
+  return comparisonVerdict(choice, title, proof, alternatives).accepted
 }

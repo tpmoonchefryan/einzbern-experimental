@@ -14,9 +14,11 @@ export function boundHead(body, scope) {
 
 export async function observeHead(read, scope) {
   const start = performance.now()
-  const { error, body } = await read()
+  const { error, body, status } = await read()
   const ms = Math.round(performance.now() - start)
-  return { ms, ...boundHead(error ? null : body, scope) }
+  return { ms, ...boundHead(error ? null : body, scope),
+    binding:{ workspaceId:body?.workspaceId ?? null, projectId:body?.projectId ?? null },
+    command:{ status:status ?? null, reason:error ?? null } }
 }
 
 // The laboratory performs a single, known sequence of acknowledged changes.
@@ -27,14 +29,64 @@ export function assessInterval(attempt, visible, validRefs) {
   const left = order.indexOf(before.head), right = order.indexOf(after.head)
   const at = order.indexOf(attempt.head)
   let evidence
-  if (before.error === 'scope' || after.error === 'scope') evidence = 'mismatch'
+  if (attempt.bindingChanged || before.error === 'scope' || after.error === 'scope') evidence = 'mismatch'
   else if (before.error || after.error) evidence = 'missing'
   else if (left < 0 || left > right) evidence = 'mismatch'
   else if (!attempt.valid) evidence = 'invalid'
   else if (!validRefs || at < left || at > right) evidence = 'mismatch'
   else if (left !== right) evidence = 'changed'
   else evidence = 'verified'
-  return { evidence, beforeMs:before.ms, afterMs:after.ms, commandMs:attempt.ms, totalMs }
+  return { evidence, bindingChanged:Boolean(attempt.bindingChanged || before.error === 'scope' || after.error === 'scope'),
+    headMismatch:left < 0 || left > right || at < left || at > right,
+    bindings:{ expected:attempt.scope ?? null, before:before.binding ?? null,
+      advice:attempt.responseBinding ?? null, after:after.binding ?? null },
+    readCommands:{ before:before.command ?? null, after:after.command ?? null },
+    heads:{ before:before.head ?? null, advice:attempt.head ?? null, after:after.head ?? null },
+    beforeMs:before.ms, afterMs:after.ms, commandMs:attempt.ms, totalMs }
+}
+
+// Evaluation receipt for one logical draft. It never runs a command or a
+// write. Later evidence cannot erase an execution, binding or content failure.
+// At most two read-only rechecks are accepted and only the last may enter a
+// simulated queue. All earlier attempts remain in the receipt and denominator.
+export function auditSuggestion({ id, kind, attempts }) {
+  assert(typeof id === 'string' && id.length && ['minutes','card'].includes(kind))
+  assert(Array.isArray(attempts) && attempts.length >= 1 && attempts.length <= 3)
+  function classify(row) {
+    assert(row && typeof row.evidence === 'string' &&
+      (Number.isSafeInteger(row.status) || typeof row.status === 'string'))
+    if (row.bindingChanged) return 'binding_changed'
+    if (row.status !== 0) return 'execution_failed'
+    if (row.evidence === 'mismatch' && row.headMismatch !== false) return 'wrong_head'
+    if (row.contentCorrect === false) return 'content_error'
+    if (row.evidence === 'changed') return 'cross_write_pending'
+    if (row.evidence === 'verified') return 'verified'
+    return 'unverifiable'
+  }
+  const observations = attempts.map((row, index) => ({ ...row, attempt:index + 1, result:classify(row) }))
+  const fatal = observations.find(row => !['verified','cross_write_pending'].includes(row.result))
+  const terminal = fatal?.result ?? observations.at(-1).result
+  const enqueue = terminal === 'verified'
+  return { id, kind, terminal, enqueue, selectedAttempt:enqueue ? observations.length : null,
+    readOnlyRechecks:observations.length - 1, actualWrites:0,
+    first:observations[0], last:observations.at(-1), observations }
+}
+
+export function summarizeAudits(receipts) {
+  const report = { logicalDrafts:receipts.length, commands:0, readOnlyRechecks:0,
+    actualWrites:0, queued:0, byKind:{ minutes:{}, card:{} } }
+  const ids = new Set()
+  for (const row of receipts) {
+    assert(!ids.has(row.id))
+    ids.add(row.id)
+    assert(row.actualWrites === 0 && row.observations.length === row.readOnlyRechecks + 1)
+    report.commands += row.observations.length
+    report.readOnlyRechecks += row.readOnlyRechecks
+    report.queued += Number(row.enqueue)
+    const counts = report.byKind[row.kind]
+    counts[row.terminal] = (counts[row.terminal] ?? 0) + 1
+  }
+  return report
 }
 
 export function summarizeIntervals(rows) {

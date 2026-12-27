@@ -7,7 +7,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { assessInterval, boundHead, observeHead, summarizeIntervals } from './advisory-heads.mjs'
+import { assessInterval, auditSuggestion, boundHead, observeHead, summarizeAudits, summarizeIntervals } from './advisory-heads.mjs'
 
 process.umask(0o077)
 const [archive, sha, models, repeats='2', installer, mode='W'] = process.argv.slice(2)
@@ -75,7 +75,8 @@ function invoke(args, input='', file=cli) {
         try { body=JSON.parse(out) } catch { /* a failed call stays in the denominator */ }
         const reason=err.match(/(?:Error: |"error":\s*")([a-z_]{3,60})/u)?.[1]
         const line=err.split('\n').find(s=>s.startsWith('{"route"'))
-        const diagnostic=line ? JSON.parse(line) : body?.diagnostic
+        let diagnostic=body?.diagnostic
+        if(line) try { diagnostic=JSON.parse(line) } catch { /* keep the failed command in its denominator */ }
         resolveCall({body, denied, diagnostic, status:error?.code??0, detail:error?(err||out).slice(-700):'', error:error ? reason ?? body?.reasonCode ?? 'exit_'+error.code : null})
       })
     child.stdin.on('error',()=>{})
@@ -207,6 +208,7 @@ try {
       typeof diag.trace==='string' && diag.trace.length>=8 && !seen.has(diag.trace) &&
       Number.isFinite(diag.inference_ms) && diag.inference_ms>=0 && diag.head &&
       typeof diag.head==='string' && diag.head===resp?.headEventHash && resp.governanceReview?.targetProjectId===project &&
+      resp.workspaceId===scope.workspaceId &&
       !resp.fallback && Array.isArray(resp.suggestions) && resp.suggestions.length<=3 &&
       resp.suggestions.every(ref=>typeof ref==='string' && ref.length>0) &&
       new Set(resp.suggestions).size===resp.suggestions.length && Number.isInteger(diag.count) &&
@@ -236,7 +238,10 @@ try {
       const finished=performance.now()
       const resp=body?.response
       const valid=!error && supported(body,diag,isCard)
-      return {kind,end,status,refs:valid?resp.suggestions:[],pool:diag?.count,ms:Math.round(end-start),head:diag?.head,valid,reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
+      return {kind,end,status,scope:{...scope},
+        bindingChanged:Boolean(resp && (resp.workspaceId!==scope.workspaceId || resp.governanceReview?.targetProjectId!==project)),
+        responseBinding:{workspaceId:resp?.workspaceId??null,projectId:resp?.governanceReview?.targetProjectId??null},
+        refs:valid?resp.suggestions:[],pool:diag?.count,ms:Math.round(end-start),head:diag?.head,valid,reason:diag?.reason??error??(valid?'ok':'missing_evidence'),
         ...(priorRead && { interval:{ before:priorRead, after:afterRead, entered, finished, totalMs:Math.round(finished-entered) } }),
         clientMs:diag?.elapsedMs,serviceMs:diag?.service_ms,inferenceMs:diag?.inference_ms,
         profile:diag?.timings,worker:diag?.workerTiming,retryDetails:diag?.retryDetails,
@@ -278,9 +283,12 @@ try {
       const overlappingPrior=record.valid && changing && head!==after && end>=committed
       const validRefs=record.valid && refs.every(ref=>record.kind==='card' ? ref===card.id :
         background.has(ref) || ref===visible.get(head))
-      const next=repeat?.[index++]
+      const draftIndex=index++
+      const next=repeat?.[draftIndex]
       const checked=next && {
         ms:next.ms,status:next.status,reason:next.reason,attempts:next.attempts,cardCorrect:next.cardCorrect,
+        clientMs:next.clientMs,serviceMs:next.serviceMs,inferenceMs:next.inferenceMs,
+        profile:next.profile,worker:next.worker,retryDetails:next.retryDetails,
         evidence:!next.valid?'unverified':stable.projectId!==project?'mismatch':
           stable.headEventHash!==after?'changed':next.head!==after ||
           !next.refs.every(ref=>record.kind==='card'?ref===card.id:background.has(ref)||ref===prior+'#D1') ?
@@ -290,6 +298,12 @@ try {
         const first=assessInterval(item,visible,validRefs)
         const again=next ? assessInterval(next,visible,checked.evidence==='verified') : undefined
         record.interval={first,repeat:again,elapsedMs:Math.round((next?.interval.finished??interval.finished)-interval.entered)}
+        const audit = (call, measurement, contentCorrect) => ({ ...measurement,
+          status:call.status, reason:call.reason, attempts:call.attempts,
+          retryDetails:call.retryDetails ?? [], contentCorrect })
+        record.audit=auditSuggestion({id:[round,n,Number(changing),draftIndex].join('/'),kind:record.kind,
+          attempts:[audit(record,first,record.cardCorrect ?? validRefs),
+            ...(next ? [audit(next,again,next.cardCorrect ?? checked.evidence==='verified')] : [])]})
       }
       rows.push({...record,n,changing,round,unexpected,overlappingPrior,validRefs,observedMs,totalMs,readsMs,checked,
         evidence:!record.valid?'unverified':unexpected||!validRefs?'mismatch':changing?'changed':'verified'})
@@ -377,7 +391,8 @@ try {
   assert.equal(final,(await getState()).headEventHash)
   assert(!existsSync(join(app,'events.sqlite')))
   const intervals=summarizeIntervals(rows)
-  console.log(JSON.stringify({version,sha,fixture,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,headMode,intervals,rows}))
+  const audits=rows.some(r=>r.audit) ? summarizeAudits(rows.map(r=>r.audit)) : undefined
+  console.log(JSON.stringify({version,sha,fixture,readbacks,checks,levels,varied,bank,cold,recheck,delayMs,writes,selectedKind,headMode,intervals,audits,rows}))
   if(!arm && intervals?.failed) process.exitCode=2
   // The paired parent must receive both full denominators before setting its exit status.
   if(!arm && (checks.some(c=>!c.valid) ||

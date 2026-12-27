@@ -2,7 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readableRefs, readbackWitness } from '../eval/readback-witness.mjs'
+import { execFileSync } from 'node:child_process'
+import { readableRefs, readbackWitness, readbackEvidence, compareReadbacks } from '../eval/readback-witness.mjs'
 
 const id = 'minutes:' + '0'.repeat(24)
 const key = 'knowledge:' + '1'.repeat(24)
@@ -70,4 +71,49 @@ test('check identities, order, every requested result and the previous head', ()
     assert.equal(probe([{ ...card, record }]).reason, 'malformed_record')
   const six = Array.from({ length:6 }, (_, i) => entry(i + 1,[{ ...live, number:i + 1 }]))
   assert.equal(probe(six, { context:[...six,card].map(r => 'title · ' + r.ref) }).reason, 'only_first_six')
+})
+
+test('nine target outcomes retain separate evidence and the same result after process restart', () => {
+  const withoutSuccessor = { ...old, supersededBy:null }
+  const fixtures = [
+    [entry(2,[live]),false,'verified',0],
+    [{ ...entry(1,[old]), status:'valid' },false,'obsolete_decision',0],
+    [entry(2,[old,live]),true,'verified',0],
+    [entry(1,[old,live]),true,'obsolete_decision',0],
+    [entry(null,[old,live]),true,'obsolete_decision',0],
+    [{ ...entry(2,[live]), ok:false },false,'unavailable',0],
+    [entry(1,[withoutSuccessor]),false,'obsolete_decision',1],
+    [entry(2,[{ ...live, status:'withdrawn' }]),false,'withdrawn_decision',0],
+    [entry(2,[{ ...live, text:'' }]),false,'malformed_record',0],
+  ]
+  for (const [row, full, reason, missingSuccessor] of fixtures) {
+    const refs = [row.ref]
+    const candidate = { ...head, schemaVersion:'tcrn.recall-candidates.v1', context:['Title · '+row.ref] }
+    const response = { ...head, schemaVersion:'tcrn.recall-read.v1', reasonCode:'RECALL_READ_READY', full, records:[row] }
+    const first = readbackEvidence(candidate, refs, response)
+    assert.equal(first.witness.reason, reason)
+    assert.equal(first.witness.missingSuccessor, missingSuccessor)
+    assert(!JSON.stringify(first).includes(live.text))
+    const cold = JSON.parse(execFileSync(process.execPath, ['--input-type=module','-e',
+      "import {readFileSync} from 'node:fs'; import {readbackEvidence} from './eval/readback-witness.mjs'; " +
+      "const {candidate,refs,response}=JSON.parse(readFileSync(0,'utf8')); " +
+      "console.log(JSON.stringify(readbackEvidence(candidate,refs,response,{phase:'cold'})))"],
+    { cwd:new URL('..', import.meta.url), input:JSON.stringify({ candidate,refs,response }), encoding:'utf8' }))
+    assert.deepEqual({ ...cold, phase:'first' }, first)
+    assert.equal(compareReadbacks(first,cold).verified, first.witness.verified)
+  }
+})
+
+test('a cold body change and wrong head never inherit a first read success', () => {
+  const row = entry(2,[live]), refs = [row.ref]
+  const candidate = { ...head, schemaVersion:'tcrn.recall-candidates.v1', context:['Title · '+row.ref] }
+  const response = { ...head, schemaVersion:'tcrn.recall-read.v1', reasonCode:'RECALL_READ_READY', full:false, records:[row] }
+  const first = readbackEvidence(candidate,refs,response)
+  const other = structuredClone(response)
+  other.records[0].record.decisions[0].text = 'Different body'
+  assert.equal(compareReadbacks(first,readbackEvidence(candidate,refs,other)).reason, 'target_or_body_changed')
+  assert.equal(compareReadbacks(first).reason, 'repeat_read_missing')
+  assert.equal(readbackEvidence(candidate,refs,{ ...response, headEventHash:'b'.repeat(64) }).witness.reason,
+    'scope_or_head_changed')
+  assert.equal(readbackEvidence(candidate,refs,response,{ commandStatus:1 }).targets[0].state, 'command_failed')
 })

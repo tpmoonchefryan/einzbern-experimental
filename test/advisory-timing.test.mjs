@@ -44,3 +44,29 @@ test('paired W timings reject a missing draft, a mismatched arm and inconsistent
     assert.throws(() => pairedTiming(sample('A'), b))
   }
 })
+
+test('per-draft timing retains individual elapsed waits and unknown queue measurements', () => {
+  function measured(arm) {
+    const data = sample(arm)
+    data.headMode = 'draft'
+    for (const [i, row] of data.rows.entries()) {
+      row.kind = i % 2 ? 'minutes' : 'card'
+      const first = { evidence:'verified', beforeMs:1, afterMs:2, commandMs:row.ms, totalMs:row.ms + 3 }
+      row.interval = { first, elapsedMs:first.totalMs + (i === 0 ? 100 : 0) }
+      if (i) row.worker = { queueMs: i }
+    }
+    return data
+  }
+  const a = measured('A'), b = measured('B')
+  const report = pairedTiming(a, b).drafts
+  assert.equal(report.logicalDrafts, 36)
+  assert.equal(report.metrics.elapsedPath.B.n, 36)
+  assert.equal(report.metrics.elapsedPath.B.p99, 105)
+  assert.equal(report.metrics.betweenChecks.B.p99, 100)
+  assert.equal(report.metrics.workerQueue.measuredPairs, 35)
+  assert.equal(report.metrics.workerQueue.unmeasuredPairs, 1)
+  assert.equal(report.byKind.card.logicalDrafts, 18)
+  assert.equal(report.byKind.minutes.logicalDrafts, 18)
+  b.rows[0].interval = undefined
+  assert.throws(() => pairedTiming(a, b), /missing per-draft interval/)
+})
