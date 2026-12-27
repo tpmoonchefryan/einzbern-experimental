@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { prepare } from '../engine/generation.mjs'
 import { decide } from '../policies/resident.mjs'
-import { modelInput, validatePrediction } from '../runtime/contract.mjs'
+import { modelInput, validateComparison, validatePrediction } from '../runtime/contract.mjs'
 import { comparisonTitle } from '../policies/semantic.mjs'
 
 const query = 'How does the visitor check in?'
@@ -33,20 +33,33 @@ function measurement(visible) {
     .sort((a, b) => b.score - a.score)
 }
 
-async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = x => x, verify = () => .10 } = {}) {
+async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = x => x,
+  verify = () => .10, compare = (...args) => ({ margin:verify(...args), score:.41, others:[] }) } = {}) {
   const gen = prepare({ pool, projectId:'p', workspaceId:'w',
     header:{ headEventHash:'h', perPromptBytes:budget } }, () => true)
   let invoked = false
-  const runner = { readPolicy:'fusion', comparisonMargin:verify, projected:async (slot, scope, records, input, at, id, skip, kind, options) => {
+  const runner = { readPolicy:'fusion', comparisonEvidence:compare, projected:async (slot, scope, records, input, at, id, skip, kind, options) => {
     const complete = options?.compareGroups === true
     invoked ||= complete
-    const evidence = measurement(records)
-    return { abstain:true, reason_code:'NO_TERM_SUPPORT', ranked:evidence,
-      cross_language:evidence.slice(0, 12), ...(complete ? { group_scores:change(evidence) } : {}) }
+    const initial = measurement(records)
+    const evidence = change(initial)
+    return { abstain:true, reason_code:'NO_TERM_SUPPORT', ranked:initial,
+      cross_language:(complete ? initial : evidence).slice(0, 12), ...(complete ? { group_scores:evidence } : {}) }
   } }
   const result = await decide(gen, runner, { slot:'R', query:prompt, limit })
   return { invoked, ...result }
 }
+
+test('heading proofs carry only bounded scores for every requested competitor', () => {
+  const ok = { score:.61, margin:-.1, others:[.1, .5] }
+  assert.equal(validateComparison(ok, 2), ok)
+  assert.equal(validateComparison(null, 2), null)
+  for (const item of [{ others:[] }, { others:['.1',.2] }, { others:[.01, 1.5] }, { score:NaN },
+    { score:-1.001 }, { margin:Infinity }, { margin:-.4 }, { margin:2 }, { margin:'0.7' },
+    { title:'cannot return source text' }, { ref:'work:0' }])
+    assert.throws(() => validateComparison({ ...ok, ...item }, 2), /invalid_comparison/)
+  for (const count of [-1, 2.5, 21, null]) assert.throws(() => validateComparison(null, count), /invalid_comparison/)
+})
 
 test('one independent veto for the chosen pair, never for a pin or the next group', async () => {
   for (const linked of [true, false]) for (const size of [2, 8]) {
@@ -67,6 +80,44 @@ test('one independent veto for the chosen pair, never for a pin or the next grou
     const hidden = pool.map(x => x.ref === work ? { ...x, text:'unrelated title' } : x)
     assert.deepEqual((await trial(hidden, { verify })).result.refs, [])
     assert.equal(calls.length, 1)
+  }
+})
+
+test('a close supporting role needs all headings and an uncontested full query, and offers only a pair', async () => {
+  const move = (ref, score) => items =>
+    items.map(r => r.ref === ref ? { ...r, score } : r).sort((a, b) => b.score - a.score)
+  const change = move('knowledge:1', .214)
+  for (const linked of [true, false]) for (const size of [2, 4, 8, 16]) {
+    const pool = rows(size, linked)
+    const valid = { margin:.025, score:.4, others:[.375, ...Array(size - 2).fill(.1)] }
+    let calls = 0
+    const compare = (subject, heading, alternatives) => {
+      assert.equal(subject, query)
+      assert.equal(heading, '确认来访登记要求')
+      assert.equal(alternatives.length, size - 1)
+      assert.equal(alternatives[0], '确认来访离开要求')
+      calls++
+      return valid
+    }
+    const pair = await trial(pool, { change, compare })
+    assert.deepEqual(pair.result.refs, [current, work])
+    assert.equal(pair.trace.model.selection, 'cross_language_headings')
+    assert.deepEqual(pair.trace.mandatory, [])
+    assert.equal(calls, 1)
+    for (const override of [{ margin:.024999 }, { score:.399999 }, { score:Infinity }, { others:[] },
+      { others:[.375001, ...valid.others.slice(1)] }, { others:[...valid.others, 0] },
+      { others:[NaN, ...valid.others.slice(1)] }, ...(size <= 2 ? [] : [
+        { others:[.375, .375, ...valid.others.slice(2)] }, { others:[.2, .31, ...valid.others.slice(2)] }])]) {
+      const miss = await trial(pool, { change, compare:() => ({ ...valid, ...override }) })
+      assert.deepEqual(miss.result.refs, [])
+      assert.equal(miss.trace.model.selection, 'cross_language_unconfirmed')
+    }
+    for (const [ref, score] of [['knowledge:1', .22], ['minutes:1#D1', .36], ['work:1', .41]]) {
+      assert.deepEqual((await trial(pool, { change:move(ref, score), compare })).result.refs, [])
+    }
+    const short = Buffer.byteLength(pair.response.context.join('\n')) - 1
+    assert.deepEqual((await trial(pool, { change, compare, budget:short })).result.refs, [])
+    assert.equal(calls, 1)
   }
 })
 

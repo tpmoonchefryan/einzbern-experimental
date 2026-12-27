@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { comparisonLinks, comparisonTitle, currentComparison, fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
+import { comparisonLinks, comparisonTitle, confirmedComparison, currentComparison,
+  fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -97,16 +98,16 @@ export async function decide(generation, runtime, req, start = performance.now()
         if (current.refs.slice(0, 2).every(ref => packed.refs.includes(ref))) recovery = current
       }
     }
-    if (['cross_language_comparison', 'cross_language_current'].includes(recovery?.reason)) {
+    if (['cross_language_comparison', 'cross_language_current', 'cross_language_headings'].includes(recovery?.reason)) {
       // A winning group may merely share the object or operation. Require
       // the full query subject and the full visible heading to beat their
       // respective parts by the same margin as the competing group roles.
       const subject = querySubject(query) ?? query
       const title = comparisonTitle(pool, recovery.refs[1])
       requireValue(generation.valid(), 'snapshot_changed')
-      const margin = title && subject && subject.length <= 160 && query.includes(subject)
-        ? await runtime.comparisonMargin?.(subject, title, execution) : null
-      if (!Number.isFinite(margin) || margin < .025 || margin > 2.000002) {
+      const proof = title && subject && subject.length <= 160 && query.includes(subject)
+        ? await runtime.comparisonEvidence?.(subject, title, recovery.alternatives ?? [], execution) : null
+      if (!confirmedComparison(recovery, title, proof)) {
         recovery = undefined
         focus = 'cross_language_unconfirmed'
       }

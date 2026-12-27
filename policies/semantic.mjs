@@ -85,9 +85,10 @@ function rivals(left, right) {
 // can outrank the matching decision. Compare like roles, using only explicit,
 // non-overlapping links from the engine. An extra, unaccounted card or a
 // competing free-standing decision makes this form of recovery ineligible.
-function linkedComparison(evidence, pool, hits, links, slots) {
+function linkedComparison(evidence, pool, hits, links, slots, headings = false) {
   if (slots < 2 || evidence.length !== pool.length || pool.length > 64 ||
-      !contrast(evidence[0], 3.5, .12) || evidence[0].score < .28) return
+      !(headings ? contrast(evidence[0], 3, .08) : contrast(evidence[0], 3.5, .12)) ||
+      evidence[0].score < .28) return
   const work = pool.filter(r => r.kind === 'work')
   if (work.length < 2 || new Set(work.map(w => w.key)).size !== work.length) return
   const used = new Set(), groups = []
@@ -113,9 +114,18 @@ function linkedComparison(evidence, pool, hits, links, slots) {
       hits.get(r.ref).score >= Math.min(task.score, decision.score)))) return
   for (const other of groups) {
     if (best === other) continue
-    if (best.some((item, i) => item.score - other[i].score < .025)) return
+    if (best.some((item, i) => headings && i > 0
+      ? item.score <= other[i].score : item.score - other[i].score < .025)) return
   }
   const refs = [decision.ref, task.ref]
+  // If a supporting role is close to its runner-up, do not offer the
+  // card. The pair still needs an independent title comparison below.
+  if (headings) {
+    const subject = comparisonTitle(pool, task.ref)
+    const alternatives = work.filter(w => w.ref !== task.ref).map(w => comparisonTitle(pool, w.ref))
+    if (!subject || alternatives.some(t => !t) || !alternatives.some(t => rivals(subject, t))) return
+    return { refs, reason:'cross_language_headings', alternatives }
+  }
   if (slots > 2 && note.score >= .15) refs.push(note.ref)
   return { refs, reason: 'cross_language_comparison' }
 }
@@ -231,7 +241,7 @@ export function comparisonLinks(generation, hard) {
   const work = eligible.filter(r => r.kind === 'work')
   const linked = hard.links.size > 0
   if (work.length < 2 || eligible.filter(r => r.kind === 'card').length !== work.length ||
-      (linked && (eligible.length <= 12 || hard.links.size !== work.length))) return
+      (linked && hard.links.size !== work.length)) return
   const groups = new Map(), used = new Set()
   for (const item of work) {
     const card = localCard(eligible, item)
@@ -264,4 +274,21 @@ export function currentComparison(evidence, generation, hard, slots, groups) {
   const choice = linkedComparison(evidence, eligible, hits, links, slots)
   if (choice) return { refs: choice.refs,
     reason: hard.links.size ? 'cross_language_comparison' : 'cross_language_current' }
+  // Strictly tied roles are ineligible. A close result on a decision or
+  // note can only be corroborated by the complete set of visible headings.
+  return linkedComparison(evidence, eligible, hits, links, slots, true)
+}
+
+export function confirmedComparison(choice, title, proof) {
+  if (!Number.isFinite(proof?.margin) || proof.margin < .025 || proof.margin > 2.000002) return false
+  if (choice.reason !== 'cross_language_headings') return true
+  const { score, others } = proof
+  if (!Number.isFinite(score) || score < .40 || score > 1.000001 ||
+      !Array.isArray(others) || !others.length || others.length !== choice.alternatives.length ||
+      !others.every(s => Number.isFinite(s) && Math.abs(s) <= 1.000001)) return false
+  const next = Math.max(...others)
+  // A distant, unrelated title is not evidence for the requested operation.
+  // Reject all tied second places unless each is a genuine rival.
+  return Math.round((score - next) * 1e6) >= 25000 &&
+    others.every((s, i) => s !== next || rivals(title, choice.alternatives[i]))
 }

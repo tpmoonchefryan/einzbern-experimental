@@ -8,7 +8,8 @@ import { local, runId, verifyFiles } from './antigravity.mjs'
 import { indexRevision, lock } from './model-state.mjs'
 import { indexStage, indexCause } from './index-evidence.mjs'
 import { verifyTree } from './model-files.mjs'
-import { defaultReadPolicy, projectedMode, modelInput, ReplayError, requireValue, validatePrediction } from './contract.mjs'
+import { defaultReadPolicy, projectedMode, modelInput, ReplayError, requireValue,
+  validateComparison, validatePrediction } from './contract.mjs'
 
 const worker = fileURLToPath(new URL('./worker.py', import.meta.url))
 const names = {
@@ -157,17 +158,17 @@ export class Resident {
 
   // Veto only, after the normal R ranking. Never replaces the prepared
   // generation, selects another document, or writes a query to the index.
-  comparisonMargin(subject, heading, execution) {
+  comparisonEvidence(subject, heading, alternatives, execution) {
     const call = async () => {
       execution?.check?.()
       requireValue(this.#readPolicy === 'fusion' && !this.#adviceOnly &&
-        [subject, heading].every(v => typeof v === 'string' && v.length > 0 && v.length <= 160),
+        Array.isArray(alternatives) && alternatives.length <= 20 &&
+        [subject, heading, ...alternatives].every(v => typeof v === 'string' && v.length > 0 && v.length <= 160),
         'invalid_request')
-      const score = await this.#send({ id:randomUUID(), profile:'frozen', mode:'comparison_margin',
-        request:{ slot:'R', subject, heading } })
-      requireValue(score === null || (Number.isFinite(score) && Math.abs(score) <= 2.000002),
-        'invalid_comparison')
-      return score
+      const proof = await this.#send({ id:randomUUID(), profile:'frozen', mode:'comparison_evidence',
+        request:{ slot:'R', subject, heading, alternatives } })
+      execution?.check?.()
+      return validateComparison(proof, alternatives.length)
     }
     const result = this.#tail.then(call)
     this.#tail = result.catch(() => {})

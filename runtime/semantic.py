@@ -119,22 +119,26 @@ class CrossLanguage:
         self.means = None
         self.backgrounds = None
 
-    def comparison_margin(self, subject, title, encode):
-        """A veto on the already chosen pair. No new topics, ranking, links or cache."""
+    def comparison_evidence(self, subject, title, alternatives, encode):
+        """Challenge a proposed pair. The policy alone determines eligibility and links."""
         source = language(subject)
-        if self.means is None or source is None or language(title) != 1 - source:
+        if (self.means is None or source is None or language(title) != 1 - source or
+                not isinstance(alternatives, list) or len(alternatives) > 20 or
+                any(not isinstance(t, str) or not comparison_fragments(t, 1 - source) for t in alternatives)):
             return None
         query = comparison_fragments(subject, source)
         heading = comparison_fragments(title, 1 - source)
         if min(len(query), len(heading)) < 2:
             return None
-        vectors = encode([subject, *query, title, *heading])
+        vectors = encode([subject, *query, title, *heading, *alternatives])
         boundary = len(query) + 1
         a = unit(vectors[:boundary] - self.means[source])
         b = unit(vectors[boundary:] - self.means[1 - source])
         full = float(a[0] @ b[0])
-        strongest = max(float(np.max(a[1:] @ b[0])), float(np.max(b[1:] @ a[0])))
-        return round(full - strongest, 6)
+        rival_start = 1 + len(heading)
+        strongest = max(float(np.max(a[1:] @ b[0])), float(np.max(b[1:rival_start] @ a[0])))
+        return {"score": round(full, 6), "margin": round(full - strongest, 6),
+                "others": [round(float(v @ a[0]), 6) for v in b[rival_start:]]}
 
     def phrase_margin(self, focus, phrase, source, base, shared, encode):
         target = 1 - source

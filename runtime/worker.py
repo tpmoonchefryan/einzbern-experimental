@@ -388,7 +388,7 @@ def respond(msg, index):
     start = time.perf_counter()
     req = msg["request"]
     profile = msg["profile"]
-    if msg.get("mode") == "comparison_margin":
+    if msg.get("mode") == "comparison_evidence":
         if ADVICE_ONLY or profile != "frozen" or req["slot"] != "R" or profile not in models:
             raise ValueError("invalid comparison")
         model = models[profile]
@@ -398,7 +398,7 @@ def respond(msg, index):
             return cpu.encode_onnx(session(model.query), model.tokenizer,
                                    [model.query_prefix + t for t in texts], min(model.length, 320))
 
-        return cross_language.comparison_margin(req["subject"], req["heading"], encode)
+        return cross_language.comparison_evidence(req["subject"], req["heading"], req["alternatives"], encode)
     if profile == "timing":
         result = timing(req, msg["scope"])
     else:

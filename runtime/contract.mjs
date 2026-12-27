@@ -61,6 +61,18 @@ export function modelInput(row) {
   return result
 }
 
+export function validateComparison(proof, count) {
+  // No record keys, text, status or other authority can come back over
+  // this path. Both the full score and the best fragment are cosines.
+  const cosine = value => Number.isFinite(value) && Math.abs(value) <= 1.000001
+  requireValue(Number.isInteger(count) && count >= 0 && count <= 20 && (proof === null ||
+    (proof && Object.keys(proof).length === 3 && cosine(proof.score) && Number.isFinite(proof.margin) &&
+      Math.abs(proof.margin) <= 2.000002 && Math.abs(proof.score - proof.margin) <= 1.000002 &&
+      Array.isArray(proof.others) && proof.others.length === count && proof.others.every(cosine))),
+    'invalid_comparison')
+  return proof
+}
+
 export function validatePrediction(request, output, expectedBundle) {
   requireValue(output?.trace_id === request.trace_id && output.slot === request.slot, 'request_mismatch')
   requireValue(identifier(expectedBundle) && output.bundle_id === expectedBundle, 'bundle_mismatch')
