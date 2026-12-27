@@ -118,7 +118,7 @@ try {
   const flags = ['--workspace', library, '--project-id', project]
   await call(['knowledge-init', '--workspace', library, '--acknowledge-disposable', 'true'])
   let previous
-  const mutate = async n => {
+  const mutate = async (n, keepDecision = false) => {
     const line = 'Batch transfer schedule ' + n
     const created = await call(['knowledge-create', ...flags, '--at', at(), '--scope', 'project',
       '--external-key', 'LAB-CASE-' + n, '--role-scopes', '-', '--category', 'workflow', '--kind', 'fact',
@@ -126,6 +126,7 @@ try {
       '--accountable-owner-id', 'owner:test', '--source-references', '-', '--retrieval', 'default',
       '--freshness', 'fresh', '--last-verified', '-', '--stale-days', '-', '--export', 'metadata-only', '--body', line])
     assert(created.id || created.ids?.length)
+    if (keepDecision) return checkedHead()
     const m = await call(['minutes-record', ...flags, '--at', at(), '--actor', 'agent:lab',
       '--external-key', 'SYN-INDEX-' + n, '--title', 'Record ' + n, '--summary', line,
       '--decisions', 'Retain the number of batch ' + n,
@@ -159,9 +160,13 @@ try {
     const cases = direct ? ['card', 'minutes'].flatMap(kind => samples.map(name => ({ kind, name }))) :
       samples.map(name => ({ name }))
     for (const [i, { name, kind }] of cases.entries()) {
-      const head = await mutate(i + 1)
+      // Advance the authority head, but keep the currently indexed decision
+      // visible. Superseding it here would only damage an ineligible vector.
+      const damageMinutes = kind === 'minutes' && name === 'corrupt'
+      const head = await mutate(i + 1, damageMinutes)
       const hold = { short: 1500, long: 4000, sustained: Infinity }[name]
-      if (name === 'corrupt') db.exec('UPDATE embeddings SET digest=zeroblob(32)')
+      if (name === 'corrupt')
+        assert(db.prepare('UPDATE embeddings SET digest=zeroblob(32)').run().changes > 0)
       if (hold) db.exec('BEGIN IMMEDIATE')
       let result
       try {
@@ -176,6 +181,7 @@ try {
       const { attempts, retries, retryDetails, reason, indexEvidence, stage } = result.diagnostic
       const row = { name, kind, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, stage, indexEvidence,
         errors: state?.indexErrors }
+      if (direct && name === 'corrupt') assert(!result.ok && attempts === 1)
       if (result.ok) assert.equal(result.head, head)
       assert.equal(await checkedHead(), head)
       if (!result.ok) {
