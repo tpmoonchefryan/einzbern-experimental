@@ -34,7 +34,7 @@ function measurement(visible) {
 }
 
 async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = x => x,
-  verify = () => .10, compare = (...args) => ({ margin:verify(...args), score:.41, others:[] }) } = {}) {
+  verify = () => .10, compare = (...args) => ({ margin:verify(...args), score:.41, alignment:.10, others:[] }) } = {}) {
   const gen = prepare({ pool, projectId:'p', workspaceId:'w',
     header:{ headEventHash:'h', perPromptBytes:budget } }, () => true)
   let invoked = false
@@ -51,11 +51,13 @@ async function trial(pool, { budget = 1600, limit = 8, prompt = query, change = 
 }
 
 test('heading proofs carry only bounded scores for every requested competitor', () => {
-  const ok = { score:.61, margin:-.1, others:[.1, .5] }
+  const ok = { score:.61, margin:-.1, alignment:.12, others:[.1, .5] }
   assert.equal(validateComparison(ok, 2), ok)
+  assert.equal(validateComparison({ ...ok, alignment:null }, 2).alignment, null)
   assert.equal(validateComparison(null, 2), null)
   for (const item of [{ others:[] }, { others:['.1',.2] }, { others:[.01, 1.5] }, { score:NaN },
     { score:-1.001 }, { margin:Infinity }, { margin:-.4 }, { margin:2 }, { margin:'0.7' },
+    ...[NaN, Infinity, 2.001, -2.001, undefined, [], '0.1', false].map(alignment => ({ alignment })),
     { title:'cannot return source text' }, { ref:'work:0' }])
     assert.throws(() => validateComparison({ ...ok, ...item }, 2), /invalid_comparison/)
   for (const count of [-1, 2.5, 21, null]) assert.throws(() => validateComparison(null, count), /invalid_comparison/)
@@ -83,6 +85,24 @@ test('one independent veto for the chosen pair, never for a pin or the next grou
   }
 })
 
+test('word alignment cannot choose a group and an unavailable score is not a counterexample', async () => {
+  for (const linked of [true, false]) for (const size of [2, 8]) {
+    const pool = rows(size, linked)
+    const strong = hits => hits.map(x => x.ref === work ? { ...x, score:.52 } : x)
+      .sort((a, b) => b.score - a.score)
+    for (const alignment of [null, -.1, 0, .099999, .1, .4]) {
+      const compare = () => ({ score:.58, margin:.125, alignment, others:[] })
+      const proposed = await trial(pool, { compare })
+      const existing = await trial(pool, { change:strong, compare })
+      const legacy = linked ? [current, work, note] : [work]
+      assert.deepEqual(proposed.result.refs, alignment >= .1 ? [current, work, note] : [])
+      assert.deepEqual(existing.result.refs, alignment === null || alignment >= .1 ? legacy : [])
+      if (alignment !== null && alignment < .1)
+        assert.equal(existing.trace.model.selection, 'cross_language_alignment')
+    }
+  }
+})
+
 test('a fragment advantage can veto a strong work or decision, without electing a different group', async () => {
   for (const linked of [true, false]) for (const size of [2, 8]) for (const winner of [work, current]) {
     const pool = rows(size, linked)
@@ -94,7 +114,7 @@ test('a fragment advantage can veto a strong work or decision, without electing 
         seen.push(title)
         assert.equal(subject, query)
         assert.deepEqual(others, [])
-        return margin === null ? null : { score:.35, margin, others:[] }
+        return margin === null ? null : { score:.35, margin, alignment:.1, others:[] }
       }
       const answer = await trial(pool, { change, compare })
       if (margin !== null && margin <= -.01) {
@@ -119,7 +139,7 @@ test('a close supporting role needs all headings and an uncontested full query, 
   const change = move('knowledge:1', .214)
   for (const linked of [true, false]) for (const size of [2, 4, 8, 16]) {
     const pool = rows(size, linked)
-    const valid = { margin:.025, score:.4, others:[.375, ...Array(size - 2).fill(.1)] }
+    const valid = { margin:.025, score:.4, alignment:.1, others:[.375, ...Array(size - 2).fill(.1)] }
     let calls = 0
     const compare = (subject, heading, alternatives) => {
       assert.equal(subject, query)
@@ -134,7 +154,8 @@ test('a close supporting role needs all headings and an uncontested full query, 
     assert.equal(pair.trace.model.selection, 'cross_language_headings')
     assert.deepEqual(pair.trace.mandatory, [])
     assert.equal(calls, 1)
-    for (const override of [{ margin:.024999 }, { score:.399999 }, { score:Infinity }, { others:[] },
+    for (const override of [{ margin:.024999 }, { score:.399999 }, { alignment:null }, { alignment:.099999 },
+      { score:Infinity }, { others:[] },
       { others:[.375001, ...valid.others.slice(1)] }, { others:[...valid.others, 0] },
       { others:[NaN, ...valid.others.slice(1)] }, ...(size <= 2 ? [] : [
         { others:[.375, .375, ...valid.others.slice(2)] }, { others:[.2, .31, ...valid.others.slice(2)] }])]) {

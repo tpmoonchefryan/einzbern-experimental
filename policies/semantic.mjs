@@ -298,7 +298,14 @@ export function challengeFor(choice, evidence, generation, hard, groups) {
   }
 }
 
+// Only challenge a proposal already backed by verified relations. A missing
+// measurement cannot license a new pair or contradict a prior strong hit.
+export function unsupportedTerm(proof) {
+  return Number.isFinite(proof?.alignment) && proof.alignment < .10
+}
+
 export function confirmedComparison(choice, title, proof) {
+  if (!Number.isFinite(proof?.alignment) || proof.alignment > 2.000002 || unsupportedTerm(proof)) return false
   if (!Number.isFinite(proof?.margin) || proof.margin < .025 || proof.margin > 2.000002) return false
   if (choice.reason !== 'cross_language_headings') return true
   const { score, others } = proof

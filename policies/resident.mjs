@@ -3,7 +3,7 @@ import { deliver } from '../engine/delivery.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
 import { challengeFor, comparisonLinks, comparisonTitle, confirmedComparison, currentComparison,
-  fragmentOnly, relatedNote, semanticChoice } from './semantic.mjs'
+  fragmentOnly, relatedNote, semanticChoice, unsupportedTerm } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
 
@@ -102,16 +102,18 @@ export async function decide(generation, runtime, req, start = performance.now()
     const challenge = challengeFor(recovery, exhaustive, generation, hard, groups || undefined)
     if (challenge) {
       // A new group requires positive evidence. An existing high-score
-      // result only loses eligibility on a measured fragment advantage.
+      // result only loses eligibility on measured counterevidence.
       const subject = querySubject(query) ?? query
       const title = comparisonTitle(pool, challenge.work)
       requireValue(generation.valid(), 'snapshot_changed')
       const proof = title && subject && subject.length <= 160 && query.includes(subject)
         ? await runtime.comparisonEvidence?.(subject, title, recovery.alternatives ?? [], execution) : null
+      const fragment = Number.isFinite(proof?.margin) && proof.margin <= -.01
       if (challenge.required ? !confirmedComparison(recovery, title, proof)
-        : Number.isFinite(proof?.margin) && proof.margin <= -.01) {
+        : fragment || unsupportedTerm(proof)) {
         recovery = undefined
-        focus = challenge.required ? 'cross_language_unconfirmed' : 'cross_language_fragment'
+        focus = challenge.required ? 'cross_language_unconfirmed'
+          : fragment ? 'cross_language_fragment' : 'cross_language_alignment'
       }
     }
     if (recovery) {

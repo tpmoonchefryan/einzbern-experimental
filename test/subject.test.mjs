@@ -88,7 +88,7 @@ test('current one-clause references support optional, complete pairs without add
   const evidence = [.41, .37, .34, .28, .21, .17, .12].map((score, i) => ({
     ref: base[i].ref, score, background_peak: .15, background_rms: .09,
   }))
-  const runner = { readPolicy: 'fusion', comparisonEvidence:async () => ({ score:.41, margin:.10, others:[] }),
+  const runner = { readPolicy: 'fusion', comparisonEvidence:async () => ({ score:.41, margin:.10, alignment:.20, others:[] }),
     projected: async () => ({ abstain: true, ranked: evidence,
     reason_code: 'NO_TERM_SUPPORT', cross_language: evidence }) }
   const query = 'How should a visitor be registered?'

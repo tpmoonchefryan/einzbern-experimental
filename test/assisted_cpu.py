@@ -122,26 +122,65 @@ class AssistedScores(unittest.TestCase):
 
         self.assertIsNone(model.comparison_evidence(a, b, [], encode))
         model.means = [np.zeros(2), np.zeros(2)]
-        self.assertEqual(model.comparison_evidence(a, b, [], encode), {"score": 1., "margin": 1., "others": []})
-        self.assertEqual(len(view), 1)
+        self.assertEqual(model.comparison_evidence(a, b, [], encode),
+                         {"score": 1., "margin": 1., "alignment": 0., "others": []})
+        self.assertEqual(len(view), 2)
         self.assertLessEqual(len(view[0]), 10)
+        self.assertLessEqual(len(view[1]), 32)
         self.assertTrue(all(piece in a or piece in b for piece in view[0]))
         for piece in ("更换", "rental bicycles"):
             def tied(batch):
                 values = encode(batch)
-                values[batch.index(piece)] = [1., 0.]
+                if piece in batch:
+                    values[batch.index(piece)] = [1., 0.]
                 return values
             self.assertEqual(model.comparison_evidence(b, a, [], tied)["margin"], 0.)
         for left, right in [(b, b), (a, a), (a + " #ID", b), (a, b * 20), ("", b)]:
             self.assertIsNone(model.comparison_evidence(left, right, [], encode))
         other = "出租自行车车灯的回收"
         self.assertEqual(model.comparison_evidence(a, b, [other, b, other], encode),
-                         {"score": 1., "margin": 1., "others": [0., 1., 0.]})
+                         {"score": 1., "margin": 1., "alignment": 0., "others": [0., 1., 0.]})
         self.assertEqual(len(model.comparison_evidence(a, b, [other] * 20, encode)["others"]), 20)
-        self.assertLessEqual(len(view[-1]), 30)
+        self.assertLessEqual(len(view[-2]), 30)
         for bad in ([other] * 21, [a], [None], [other + " #1"], [""], [b * 30], other):
             self.assertIsNone(model.comparison_evidence(a, b, bad, encode))
         self.assertEqual(set(vars(model)), {"means", "backgrounds"})
+
+    def test_term_direction_and_smallest_independent_contribution(self):
+        spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))
+        semantic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(semantic)
+        sentence = np.array([1., 0., 0.])
+        terms = np.array([[.8, .6, 0.], [.8, 0., .6]])
+        self.assertEqual(semantic.alignment(sentence, sentence, terms, terms[::-1]), .5)
+        tied = np.array([terms[0], terms[0]])
+        self.assertEqual(semantic.alignment(sentence, sentence, terms, tied), -.5)
+        self.assertEqual(semantic.alignment(sentence, sentence, tied, tied), 0.)
+        self.assertEqual(semantic.alignment(sentence, sentence, np.zeros_like(terms), terms), 0.)
+
+        a, b = "replacing lamps on rental bicycles", "出租自行车车灯的更换"
+        removed = semantic.omissions(a, 0)
+        self.assertEqual(len(removed), 4)
+        self.assertIn("replacing lamps on bicycles", removed)
+        self.assertNotIn("replacing lamps rental bicycles", removed)
+        self.assertTrue(all("的" in t for t in semantic.omissions(b, 1)))
+        model = semantic.CrossLanguage()
+        model.means = [np.zeros(3), np.zeros(3)]
+        calls = []
+
+        def encode(batch):
+            calls.append(tuple(batch))
+            return np.stack([sentence if t in (a, b) else terms[len(t) % 2] for t in batch])
+
+        first = model.comparison_evidence(a, b, [], encode)
+        second = model.comparison_evidence(b, a, [], encode)
+        self.assertEqual(first, second)
+        self.assertEqual(calls[1], calls[3])
+        self.assertLessEqual(len(calls[1]), 32)
+        self.assertEqual(set(vars(model)), {"means", "backgrounds"})
+        for left, right in [("one", b), (a, "的" * 10), ("very " * 11, b), (a, "检修" * 12)]:
+            self.assertIsNone(model.term_alignment(left, right, sentence, sentence, encode))
+        self.assertEqual(len(calls), 4)
 
     def test_complete_evidence_is_bounded_separate_and_all_or_empty(self):
         spec = importlib.util.spec_from_file_location("semantic", path.with_name("semantic.py"))

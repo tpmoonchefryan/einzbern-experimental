@@ -99,6 +99,36 @@ def comparison_fragments(text, side):
     return list(dict.fromkeys(part.strip(" .?!，。！？") for part in pieces if part.strip(" .?!，。！？")))
 
 
+FUNCTION_WORDS = frozenset((
+    "a an the and of for on in at by to from with into before after during near between "
+    "above under around upon about through over without onto our this using when how what "
+    "where which why has have are were can may does your was you"
+).split())
+
+
+def omissions(text, side):
+    """Local perturbations only. Never search for a modified question or title."""
+    if side:
+        spans = [(i, i + n) for n in (2, 3) for i in range(len(text) - n + 1)
+                 if "的" not in text[i:i+n] and all(HAN.fullmatch(c) for c in text[i:i+n])]
+    else:
+        spans = [m.span() for m in re.finditer("[A-Za-z]+", text)
+                 if m.group().lower() not in FUNCTION_WORDS]
+    return [" ".join((text[:i] + text[j:]).split()) for i, j in spans]
+
+
+def alignment(english, chinese, words, runs):
+    """Can each English content word be distinguished from the topic as a whole?"""
+    # Project out the full sentence. Otherwise every deletion gets credit
+    # for all the unchanged text. Use the same orientation on both sides.
+    x = unit(words - (words @ english)[:, None] * english)
+    y = unit(runs - (runs @ chinese)[:, None] * chinese)
+    matches = x @ y.T
+    # An omission that matches everything provides no distinguishing evidence.
+    baseline = np.maximum(matches.mean(axis=1, keepdims=True), matches.mean(axis=0, keepdims=True))
+    return round(float((matches - baseline).max(axis=1).min()), 6)
+
+
 def heading_pair(rows, side):
     """Recognize a single short, plain heading next to a one-line record."""
     if len(rows) != 2 or sum(t["text"].count("\n") for t in rows) != 1:
@@ -119,6 +149,15 @@ class CrossLanguage:
         self.means = None
         self.backgrounds = None
 
+    def term_alignment(self, en, zh, english, chinese, encode):
+        words, runs = omissions(en, 0), omissions(zh, 1)
+        if not 2 <= len(words) <= 10 or len(runs) < 2 or len(words) + len(runs) > 32:
+            return None
+        # One bounded batch, no persistent vectors, tokens or query cache.
+        variants = encode(words + runs)
+        return alignment(english, chinese, unit(variants[:len(words)] - self.means[0]),
+                         unit(variants[len(words):] - self.means[1]))
+
     def comparison_evidence(self, subject, title, alternatives, encode):
         """Challenge a proposed pair. The policy alone determines eligibility and links."""
         source = language(subject)
@@ -137,7 +176,9 @@ class CrossLanguage:
         full = float(a[0] @ b[0])
         rival_start = 1 + len(heading)
         strongest = max(float(np.max(a[1:] @ b[0])), float(np.max(b[1:rival_start] @ a[0])))
-        return {"score": round(full, 6), "margin": round(full - strongest, 6),
+        support = (self.term_alignment(title, subject, b[0], a[0], encode) if source else
+                   self.term_alignment(subject, title, a[0], b[0], encode))
+        return {"score": round(full, 6), "margin": round(full - strongest, 6), "alignment": support,
                 "others": [round(float(v @ a[0]), 6) for v in b[rival_start:]]}
 
     def phrase_margin(self, focus, phrase, source, base, shared, encode):

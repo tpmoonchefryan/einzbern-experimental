@@ -66,7 +66,8 @@ export function validateComparison(proof, count) {
   // this path. Both the full score and the best fragment are cosines.
   const cosine = value => Number.isFinite(value) && Math.abs(value) <= 1.000001
   requireValue(Number.isInteger(count) && count >= 0 && count <= 20 && (proof === null ||
-    (proof && Object.keys(proof).length === 3 && cosine(proof.score) && Number.isFinite(proof.margin) &&
+    (proof && Object.keys(proof).length === 4 && cosine(proof.score) && Number.isFinite(proof.margin) &&
+      (proof.alignment === null || (Number.isFinite(proof.alignment) && Math.abs(proof.alignment) <= 2.000002)) &&
       Math.abs(proof.margin) <= 2.000002 && Math.abs(proof.score - proof.margin) <= 1.000002 &&
       Array.isArray(proof.others) && proof.others.length === count && proof.others.every(cosine))),
     'invalid_comparison')
