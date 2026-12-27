@@ -163,7 +163,11 @@ export function assemble(library, head, minutes, work, knowledge) {
         ref: scope === 'user' ? 'user/' + card.id : card.id, revision: digest(card), kind: 'card',
         key: card.externalKey, title: card.subject, status: 'valid', scope,
         text: [card.subject, card.summary, card.snippet].filter(Boolean).join('\n'),
-        decidedIn: [...(card.sourceReferences ?? []), ...(card.linkedDecisionIds ?? [])],
+        // Relative file citations are provenance, not decision relations. Match
+        // core knowledge sourceReferenceIsFile; keep every non-file locator
+        // and all typed decision IDs so an own relation still vetoes a vote.
+        decidedIn: [...(card.sourceReferences ?? []).filter(ref =>
+          ref.includes('://') || /^[a-z][a-z0-9+.-]*:/iu.test(ref)), ...(card.linkedDecisionIds ?? [])],
       })
     }
   }
