@@ -56,11 +56,26 @@ export function delivery(directory, host, debug, allowReminder = true) {
           ...priorReaderFaults(info) })
       } catch { /* Preserve the native exit status. */ }
     },
-    async finish(lines, nativeIndexed, overBudget = false) {
+    // The stable launcher owns stdout. A formatted hook reply is observable
+    // here, but its transport and any use by the host remain unobserved.
+    async hook(lines, render) {
+      try {
+        const output = await render()
+        if ((typeof output === 'string' && output.length) || (output === null && !lines.length))
+          await this.finish(lines, undefined, false, true)
+        else this.failed()
+        return output
+      } catch (error) {
+        this.failed()
+        throw error
+      }
+    },
+    async finish(lines, nativeIndexed, overBudget = false, rendered = false) {
       if (finished) return
       finished = true
       try {
-        const metrics = { ...measure(lines), overBudget: overBudget === true }
+        const point = host === 'cli' ? 'cli_write' : rendered === true ? 'hook_result' : 'unknown'
+        const metrics = { ...measure(lines), overBudget: overBudget === true, deliveryPoint:point }
         if (info.route === 'native') info = { ...info, indexedCount: count(nativeIndexed) }
         debug?.({ route: info.route, ...info, ...metrics, reminder })
         if (!generation || !hosts.has(host) || !routes.has(info.route) || info.slot !== 'R') return

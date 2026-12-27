@@ -185,12 +185,17 @@ for (const [name, pin] of Object.entries(pins)) {
                 ? await import('../emx/hosts/bridge.mjs').then(b => b.beginDelivery(host)).catch(() => null) : null;`)
     text = replaceOnce(text, prompt, prompt + '\n                    emxReceipt, session: body.session_id,')
     const reminders = 'const reminders = await reminderLines();\n            if (reminders.length)'
-    text = replaceOnce(text, reminders, `const reminders = await reminderLines();
+    text = replaceOnce(text, reminders, `const renderEmxReply = async () => {
+            const reminders = await reminderLines();
             if (outcome.reasonCode === "HOOK_RECALL_NO_HITS" && outcome.decisionReminder)
                 reminders.push(outcome.decisionReminder.message);
-            if (outcome.reasonCode === "HOOK_RECALL_ANSWERED" || outcome.reasonCode === "HOOK_RECALL_NO_HITS")
-                await emxReceipt?.finish(outcome.answer?.lines ?? []);
             if (reminders.length)`)
+    const reply = 'return `${outcome.answer.output}\\n`;'
+    text = replaceOnce(text, reply, reply + `
+            };
+            if (emxReceipt && (outcome.reasonCode === "HOOK_RECALL_ANSWERED" || outcome.reasonCode === "HOOK_RECALL_NO_HITS"))
+                return emxReceipt.hook(outcome.answer?.lines ?? [], renderEmxReply);
+            return renderEmxReply();`)
   }
   if (name === 'einzbern') {
     const admission = 'const codexAdmission = values["codex-admission"] === undefined ? undefined :'
