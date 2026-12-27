@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Exercise an installed archive against an isolated cache, real model and synthetic Ether.
-// node eval/index-installed.mjs <archive> <sha256> <models> <matching installer> [--idle|--direct|--cycles=N]
+// node eval/index-installed.mjs <archive> <sha256> <models> <matching installer> [--idle|--direct|--read|--cycles=N]
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -14,8 +14,9 @@ process.umask(0o077)
 const [archive, hash, models, installer, mode] = process.argv.slice(2)
 const idle = mode === '--idle'
 const direct = mode === '--direct'
+const read = mode === '--read'
 const cycles = Number(/^--cycles=([1-9]\d{0,2})$/u.exec(mode)?.[1] ?? 0)
-assert(archive && models && installer && /^[0-9a-f]{64}$/u.test(hash) && (!mode || idle || direct || cycles))
+assert(archive && models && installer && /^[0-9a-f]{64}$/u.test(hash) && (!mode || idle || direct || read || cycles))
 const version = basename(archive).replace('.community.tar.gz', '')
 const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
 const root = realpathSync(scratch.path)
@@ -116,6 +117,36 @@ try {
     '--cloud-hosted', 'false'])
   const project = (await call(['rule-list', '--project', cwd])).projectId
   const flags = ['--workspace', library, '--project-id', project]
+  const traces = new Set()
+  const recall = async (head, diagnostic = true) => {
+    const start = performance.now()
+    const opts = diagnostic ? settings : { ...settings, env: { ...env, EMX_DIAGNOSTIC: '0' } }
+    const { stdout, stderr } = await invoke(process.execPath, [cli, 'recall', ...flags, '--at', at(),
+      '--view', 'candidates', '--query', 'Review batch transfer schedule'], opts)
+    const answer = JSON.parse(stdout)
+    assert.equal(answer.headEventHash, head)
+    assert.equal(answer.governanceReview.targetProjectId, project)
+    assert(!Object.hasOwn(answer, 'diagnostic'))
+    const bytes = Buffer.byteLength(answer.context.join('\n'))
+    assert(bytes <= answer.perPromptBytes)
+    const receipts = stderr.split('\n').filter(v => v.startsWith('{"route"'))
+    assert.equal(receipts.length, diagnostic ? 1 : 0)
+    if (!diagnostic) return
+    const d = JSON.parse(receipts[0])
+    assert(d.slot === 'R' && ['model', 'rules-pinned', 'native'].includes(d.route))
+    assert.equal(d.deliveredCount, answer.context.length)
+    assert.equal(d.deliveredBytes, bytes)
+    if (d.route !== 'native') {
+      assert.equal(d.head, head)
+      assert.equal(d.packedCount, answer.context.length)
+      assert.equal(d.packedBytes, bytes)
+    }
+    if (d.route === 'model') {
+      assert(d.trace && !traces.has(d.trace))
+      traces.add(d.trace)
+    }
+    return { ok: d.route === 'model', diagnostic: d, head, ms: Math.round(performance.now() - start) }
+  }
   await call(['knowledge-init', '--workspace', library, '--acknowledge-disposable', 'true'])
   let previous
   const mutate = async (n, keepDecision = false) => {
@@ -158,7 +189,8 @@ try {
     db = new DatabaseSync(path)
     const samples = ['unlocked', 'short', 'long', 'sustained', 'corrupt']
     const cases = direct ? ['card', 'minutes'].flatMap(kind => samples.map(name => ({ kind, name }))) :
-      samples.map(name => ({ name }))
+      samples.map(name => ({ name, kind: read ? 'R' : undefined }))
+    const run = (kind, head) => read ? recall(head) : direct ? advisory(kind, head) : warm()
     for (const [i, { name, kind }] of cases.entries()) {
       // Advance the authority head, but keep the currently indexed decision
       // visible. Superseding it here would only damage an ineligible vector.
@@ -170,7 +202,7 @@ try {
       if (hold) db.exec('BEGIN IMMEDIATE')
       let result
       try {
-        const pending = direct ? advisory(kind, head) : warm()
+        const pending = run(kind, head)
         if (Number.isFinite(hold)) {
           await delay(hold)
           db.exec('ROLLBACK')
@@ -180,17 +212,20 @@ try {
       const state = (await status()).projects[0]
       const { attempts, retries, retryDetails, reason, indexEvidence, stage } = result.diagnostic
       const row = { name, kind, ok: result.ok, ms: result.ms, attempts, retries, retryDetails, reason, stage, indexEvidence,
+        ...(read && { route: result.diagnostic.route, delivered: result.diagnostic.deliveredCount,
+          bytes: result.diagnostic.deliveredBytes, projection: result.diagnostic.projectionSource }),
         errors: state?.indexErrors }
-      if (direct && name === 'corrupt') assert(!result.ok && attempts === 1)
+      if ((direct || read) && name === 'corrupt') assert(!result.ok && attempts === 1)
       if (result.ok) assert.equal(result.head, head)
       assert.equal(await checkedHead(), head)
       if (!result.ok) {
         if (name === 'corrupt') db.exec('DELETE FROM embeddings')
-        const recovery = direct ? await advisory(kind, head) : await warm()
+        const recovery = await run(kind, head)
         assert(recovery.ok && recovery.head === head)
         row.freshRecoveryMs = recovery.ms
       }
       if (direct) await advisory(kind, head, false)
+      if (read) await recall(head, false)
       assert.equal(await checkedHead(), head)
       assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
       results.push(row)
@@ -220,7 +255,7 @@ try {
     }
     assert(!(await status()).telemetry && !existsSync(join(app, 'events.sqlite')))
     console.log(JSON.stringify({ version, hash, installed: install.installTreeDigest, firstMs: first.ms,
-      ...(direct ? { direct, checkedCurrentHeads: cases.length } : {}), results, afterIdle }, null, 2))
+      ...(direct || read ? { direct, read, checkedCurrentHeads: cases.length } : {}), results, afterIdle }, null, 2))
   }
 } finally {
   db?.close()
