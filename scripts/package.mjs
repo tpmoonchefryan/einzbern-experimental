@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readPerformance } from './reader-performance.mjs'
 import { segmentReader } from './segment-reader.mjs'
 import { availabilityReader } from './darwin-availability.mjs'
+import { codexReadPolicy, stageCodexReads } from './codex-read-policy.mjs'
 import { gatePipeline } from './gate-pipeline.mjs'
 import { legacyAcceptance } from './legacy-acceptance.mjs'
 import { referenceReader } from './reference-reader.mjs'
@@ -143,6 +144,7 @@ for (const module of ['codex-peer-batch.js', 'codex-peer-hooks.js']) {
   const path = join(overlay, core, 'packages/core/src', module)
   writeFileSync(path, peerCompatibility(readFileSync(path, 'utf8'), false))
 }
+stageCodexReads(dest, join(overlay, core, 'packages'))
 for (const [name, pin] of Object.entries(pins)) {
   const path = join(dest, 'scripts', name + '.mjs')
   const source = readFileSync(path, 'utf8')
@@ -150,6 +152,7 @@ for (const [name, pin] of Object.entries(pins)) {
   // The distribution has its own engine identity. Keep the stable 5.11.1
   // format/writer ABI for engine.requiredVersion, stream and library manifests.
   let text = peerCompatibility(crest(source), true)
+  if (name !== 'isolated-maintenance') text = codexReadPolicy(text, name + '.mjs')
   if (text.includes('async function listEngines(')) {
     const anchor = 'engineVersion: framework_version_js_1.FRAMEWORK_VERSION,\n        formatVersion: format_version_js_1.ENGINE_FORMAT_VERSION,\n        engineRoot:'
     text = replaceOnce(text, anchor, anchor.replace('framework_version_js_1.FRAMEWORK_VERSION', JSON.stringify(version)))
