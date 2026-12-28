@@ -126,3 +126,68 @@ test('incoming links are usable without transitive expansion or weakening delive
   const stale = createRecallIndex(view())
   assert.throws(() => stale.search({ query, semantic: [{ ref: west.ref, revision: 'stale' }] }), /unknown_ref_or_revision/)
 })
+
+async function expectEvidence(gen, query, expected, lead) {
+  assert.deepEqual(nativeRecall(gen, { query }).references.map(row => row.ref), expected, query)
+  for (const reason of ['RANKED', 'NO_TERM_SUPPORT', 'ABSTAIN']) {
+    const { result, trace } = await simulated(gen, query, lead, reason)
+    assert.deepEqual(result.refs, reason === 'ABSTAIN' ? [] : expected, query + ' ' + reason)
+    assert.equal(trace.model.reason_code, reason)
+  }
+}
+
+test('a Chinese compound field can cross a written boundary without losing a qualifier', async () => {
+  for (const separator of ['', ' ', '的']) {
+    const receiver = { ...west, title: '采集器', text: '采集器' + separator + '检测间隔为 38 秒。' }
+    const gen = fixture([probe, receiver])
+    for (const joiner of ['', ' ', '的']) {
+      const prefix = id + ' 关联的采集器' + joiner
+      await expectEvidence(gen, prefix + '检测间隔是多少？', [west.ref, probe.ref], probe)
+      await expectEvidence(gen, prefix + '校准间隔是多少？', [], west)
+      await expectEvidence(gen, prefix + '保修期有几年？', [], west)
+    }
+  }
+})
+
+test('a color value can supply a field, only for the object it describes', async () => {
+  for (const text of ['屏框是宝石蓝。', '屏框呈浅灰色。', '屏框颜色为米色。']) {
+    const gen = fixture([{ ...probe, text: text + '按钮是金属。' }, west])
+    for (const query of ['屏框是什么颜色？', '屏框什么颜色？', '屏框的颜色是什么？']) {
+      await expectEvidence(gen, id + ' ' + query, [probe.ref], west)
+    }
+    for (const query of ['按钮是什么颜色？', '屏框是什么材质？', '屏框的重量是多少？']) {
+      await expectEvidence(gen, id + ' ' + query, [], probe)
+    }
+  }
+})
+
+test('a measured limit supplies its dimension without borrowing a unit from another clause', async () => {
+  const gen = fixture([probe, { ...west, title: 'East loading bay',
+    text: 'The hoist limit is 125.5 kilograms. The load weighs 120 kg.' }])
+  const positive = 'What is the weight limit of the hoist used by Probe-42?'
+  await expectEvidence(gen, positive, [west.ref, probe.ref], probe)
+  await expectEvidence(gen, 'What is the speed limit of the hoist used by Probe-42?', [], west)
+  await expectEvidence(gen, 'What is the weight limit of the runway used by Probe-42?', [], west)
+  for (const text of ['The hoist limit is 14 m/s. The load is 4 tonnes.',
+    'The hoist limit is 10, with a cargo of 4 tons.', 'The hoist limit is unknown. The weight is 4 tons.']) {
+    await expectEvidence(fixture([probe, { ...west, text }]), positive, [], west)
+  }
+  const self = fixture([{ ...probe, text: 'The limit is 800 lb.' }])
+  await expectEvidence(self, 'Probe-42 What is the weight limit?', [probe.ref], probe)
+  await expectEvidence(self, 'Probe-42 What is the speed limit?', [], probe)
+})
+
+test('a relative clause identifying a Spanish anchor is separate from the requested action', async () => {
+  const pass = { ...probe, title: 'Tarjeta', text: 'El cierre de la tarjeta es el martes.',
+    relations: [west, other].map(row => ({ type: 'related', ref: row.ref })) }
+  const hall = { ...west, title: 'Sala', text: 'La apertura de la sala es el miércoles.' }
+  const patio = { ...other, title: 'Patio', text: 'El cierre del patio es el jueves.' }
+  for (const rows of [[pass, hall, patio], [patio, hall, pass]]) {
+    const gen = fixture(rows)
+    const relative = ' que admite la tarjeta Probe-42?'
+    await expectEvidence(gen, '¿Cuándo se abre la sala' + relative, [hall.ref, pass.ref], pass)
+    await expectEvidence(gen, '¿Cuándo se cierra el patio' + relative, [patio.ref, pass.ref], pass)
+    await expectEvidence(gen, '¿Cuándo se cierra la sala' + relative, [], hall)
+    await expectEvidence(gen, '¿De qué material es la tarjeta Probe-42?', [], pass)
+  }
+})

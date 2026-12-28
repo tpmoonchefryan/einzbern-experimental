@@ -13,6 +13,10 @@ const labels = [
   [/\bversi[oó]n\b|版本|バージョン/gu, 'version'],
   [/\b(?:ubicaci[oó]n|lugar)\b|位置|場所/gu, 'location'],
   [/\bpropietario\b|所有者|负责人|担当者/gu, 'owner'],
+  [/\b(?:colou?rs?|colores)\b|颜色|顏色|色彩/gu, 'color'],
+  [/\b(?:peso|mass|tonnage)\b|重量/gu, 'weight'],
+  [/\b(?:cierr[ae][ns]?|cerrar|cerrad[oa]s?|closure|closes)\b/gu, 'closure'],
+  [/\b(?:abre[ns]?|aperturas?|abrir|abiert[oa]s?|opening|opens)\b/gu, 'opening'],
 ]
 const filler = new Set(('is it was be to do of in on at as or by an about his her their our my your its ' +
   'es el la en las los una de del se para con este usa utiliza cuál esta used using current ' +
@@ -25,10 +29,38 @@ const inputAction = /\b(?:enter|input|type in|introducir|ingresar)\b|输入|入�
 // Prefer the requested field over incidental subject words. If the syntax
 // is unfamiliar, keep the whole question and look for distinctive overlap.
 function fieldOf(text) {
-  return /\b(?:what|which|how long|how much)\s+(?:(?:is|are)\s+)?(?:the\s+)?([\p{L} -]+?)\s+(?:of|for|on|at|in|from|do|does|is|are|should|can)\b/u.exec(text)?.[1]
+  // In a time question both the action and its subject matter. The relative
+  // clause can name the anchor without making it the subject of that action.
+  const action = /\bcu[aá]ndo\s+(?:se\s+)?([\p{L}]+)\s+(?:el|la|los|las)\s+([\p{L} ]+?)(?=\s+(?:que|asociad[oa]s?|relacionad[oa]s?)\b|\s*[?]?$)/u.exec(text)
+  if (action) return action[1] + ' ' + action[2]
+  return /\b(?:what|which|how long|how much)\s+(?:(?:is|are)\s+)?(?:the\s+)?([\p{L} -]+?)(?=\s+(?:of|for|on|at|in|from|do|does|is|are|should|can)\b|\s*[?]?$)/u.exec(text)?.[1]
+    ?? /\bqu[eé]\s+([\p{L} -]+?)\s+(?:es|tiene|usa|utiliza)\b/u.exec(text)?.[1]
     ?? /(?:哪个|哪一|什么)([\p{Script=Han}]{2,})[?？。]?$/u.exec(text)?.[1]
-    ?? /的([^的?？。\s]+?)(?:是|有)(?:多少|多久|什么|哪)/u.exec(text)?.[1]
+    ?? /(?:^|的)\s*([^的?？。]+?)(?:是|有)(?:多少|多久|什么|哪|几)/u.exec(text)?.[1]
     ?? /の([^のは?？。\s]+)は(?:何|ど)/u.exec(text)?.[1]
+}
+
+// Only join a field across a separator that is present in the candidate.
+// Two arbitrary matching parts do not prove the missing boundary bigram.
+const compact = text => text.replace(/(?<=\p{Script=Han})(?:\s*的\s*|\s+)(?=\p{Script=Han})/gu, '')
+
+function valueSubject(text) {
+  return /(?:^|的)\s*([^的是?。\s]{2,}?)(?:是|的)?(?:什么|哪种)?(?:颜色|顏色|色彩)/u.exec(text)?.[1]
+    ?? /\b(?:at|on|for|of|in)\s+(?:(?:the|an?|its)\s+)?([\p{L} -]+?)(?=\s+(?:used|linked|connected|paired|for|of|that|which)\b|\s*[?]?$)/u.exec(text)?.[1]
+}
+
+// A typed value is evidence only in its own clause. In particular the
+// quantity of some cargo does not tell us the limit of a nearby structure.
+const hue = /(?:是|为|為|呈|:)\s*[\p{Script=Han}]{0,4}(?:[红紅橙黄黃绿綠青蓝藍紫黑白灰棕褐粉]色?|[金银銀]色)$/u
+const mass = /(?<![a-z\d])\d+(?:[.,]\d+)*\s*(?:(?:ton(?:ne)?s?|kilograms?|grams?|pounds?|lbs?|kg|g|oz)\b|吨|噸|公斤|千克)/u
+
+function hasValue(clause, field, requested) {
+  if (field === 'color') return hue.test(clause)
+  if (field !== 'weight') return false
+  const quantity = mass.exec(clause)
+  if (!quantity) return false
+  if (!requested.includes('limit')) return true
+  return /\blimit\s*(?:is|of|:|=)?\s*$/u.test(clause.slice(0, quantity.index))
 }
 
 // Resolve only the literal anchor and its live one-hop neighbourhood.
@@ -46,11 +78,31 @@ export function resolveEntityTarget({ query, semantic = [], entities, namespaces
     for (const [pattern, label] of labels) value = value.replace(pattern, ' ' + label + ' ')
     return [...tokens(value)].filter(word => !filler.has(word) && !identifier(word) && !related.test(word))
   }
+  const requested = field && terms(field)
+  const compactField = field && /^[\p{Script=Han} ]+$/u.test(field) && compact(field)
+  const scoped = requested?.find(word => ['color', 'weight', 'opening', 'closure'].includes(word))
+  const qualifiers = scoped && [...requested.filter(word => word !== scoped), ...terms(valueSubject(request) ?? '')]
+  function boundToSubject(title, content) {
+    if (title.has(scoped) && qualifiers.every(word => title.has(word))) return true
+    for (const clause of content.split(/[;。!?、]|(?<!\d)[.,]|[.,](?!\d)/u)) {
+      const words = new Set(terms(clause))
+      if (!qualifiers.every(word => title.has(word) || words.has(word))) continue
+      if (words.has(scoped) || hasValue(clause.trim(), scoped, requested)) return true
+    }
+    return false
+  }
   function describe(ref) {
     const row = byRef.get(ref)
-    const title = new Set(terms(normalize([row.title, ...(row.aliases ?? [])].join(' '))))
-    const body = new Set(terms(normalize(row.text ?? '')))
-    return { ref, title, body }
+    const heading = normalize([row.title, ...(row.aliases ?? [])].join(' '))
+    const content = normalize(scoped ? (row.text ?? '').replace(/[\r\n]+/gu, ';') : row.text ?? '')
+    const title = new Set(terms(heading))
+    const body = new Set(terms(content))
+    if (compactField && compact(heading + ' ' + content).includes(compactField)) {
+      for (const word of requested) body.add(word)
+    }
+    const grounded = scoped && boundToSubject(title, heading + ';' + content)
+    const supports = word => word === scoped ? grounded : title.has(word) || body.has(word)
+    return { title, supports }
   }
   const none = (reason, considered = []) => ({ selected: [], reason, considered })
   if (!owners) {
@@ -60,9 +112,8 @@ export function resolveEntityTarget({ query, semantic = [], entities, namespaces
     const mentions = lexical.get(code)
     if (field && mentions?.length === 1) {
       const [ref] = mentions
-      const words = terms(field)
-      const { title, body } = describe(ref)
-      if (words.length && !words.every(word => title.has(word) || body.has(word))) {
+      const { supports } = describe(ref)
+      if (requested.length && !requested.every(supports)) {
         return none('entity_attribute_missing', [ref])
       }
     }
@@ -81,13 +132,11 @@ export function resolveEntityTarget({ query, semantic = [], entities, namespaces
   }
 
   const words = terms(request)
-  const requested = field && terms(field)
   const focus = requested?.length ? requested : words
   const scores = []
   for (const ref of considered) {
     if (relation && ref === anchor) continue
-    const { title, body } = describe(ref)
-    const supports = word => title.has(word) || body.has(word)
+    const { title, supports } = describe(ref)
     const supported = focus.filter(supports)
     // An input action can ask for a value without naming its field.
     const input = inputAction.test(request) && ['code', 'pin', 'key', 'password', 'value'].some(word => title.has(word))

@@ -125,11 +125,30 @@ function commonSubject(title, draft) {
 // from the decision itself before counting any words from that title.
 const functionWords = new Set(('a an the and or but is are was were be been being do does did can could will would ' +
   'should may might must have has had to by for of at in on into over out from with as that these those this it its ' +
-  'how what when where which who why if then than so me my we us our you your they them their he she his her about up').split(' '))
+  'how what when where which who why if then than so me my we us our you your they them their he she his her about up ' +
+  'every each before after until during next last today tomorrow yesterday morning afternoon evening noon midnight ' +
+  'monday tuesday wednesday thursday friday saturday sunday daily weekly monthly annually scheduled required').split(' '))
+
+// A single schedule can produce several overlapping bigrams. Break at dates,
+// times and common instructions before extracting terms from any field. Keep
+// the full statements for exact matches, additions and conflicting claims.
+const dateAndTime = /\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{1,2}:\d{2}(?::\d{2})?(?: ?[ap]m)?\b/gu
+// Require calendar context. An isolated number and unit may instead be an
+// equipment identifier, a score or a duration.
+const number = /[\d〇零一二三四五六七八九十]{1,4}/u.source
+const calendar = `(?:${number}年)?(?:${number}|[每本上下])月(?:(?:第|最后)?${number}[日号天])?`
+const day = /(?:每逢?|[本上下这])?(?:星期|礼拜|周)[一二三四五六日天末]|[每本上下](?:天|日|周|季度|年)|[今明昨前后][天日]/u.source
+const period = /上午|下午|中午|晚上|早上|凌晨/u.source
+const clock = `${number}(?:点钟?|时)(?:半|${number}分)?`
+const hanSchedule = new RegExp(`(?:${calendar}|${day}|${period})(?:${clock})?(?:[之以][前后])?`, 'gu')
+const hanInstruction = /(?:应当|必须|需要|务必|安排|计划|[应须需请定将要])[在于]|应当|必须|需要|务必|(?:按照?|依照)(?:统一)?(?:规定|要求|计划|时|期)|及时|进行|完成/gu
 
 function decisionTerms(text) {
-  const terms = new Set()
-  for (const part of text.normalize('NFKC').toLowerCase().split(/(\p{Script=Han}+)/u)) {
+  const content = text.normalize('NFKC').toLowerCase()
+    .replace(dateAndTime, ' ').replace(hanSchedule, ' ').replace(hanInstruction, ' ')
+  // A one-digit equipment number would otherwise vanish at a script boundary.
+  const terms = new Set(content.match(/(?<!\d)\d号(?=\p{Script=Han})/gu) ?? [])
+  for (const part of content.split(/(\p{Script=Han}+)/u)) {
     if (/\p{Script=Han}/u.test(part)) {
       const chars = Array.from(part)
       for (let i = 1; i < chars.length; i++) terms.add(chars[i - 1] + chars[i])
@@ -144,10 +163,15 @@ function decisionTerms(text) {
 
 function supportsDraft(row, draft, terms) {
   if (relationTo(row, draft).relation !== 'coexist') return true
-  const body = decisionTerms(row.text)
-  if (body.isDisjointFrom(terms)) return false
-  const words = body.union(decisionTerms(row.title ?? ''))
-  return terms.intersection(words).size >= (terms.size >= 8 ? 3 : Math.min(terms.size, 2))
+  const body = decisionTerms(row.text).intersection(terms)
+  if (!body.size) return false
+  const required = terms.size >= 8 ? 3 : Math.min(terms.size, 2)
+  if (body.size >= required) return true
+  const title = decisionTerms(row.title ?? '').intersection(terms)
+  // A lone shared word can be incidental. Only let the agenda expand that
+  // word when the decision and title both use it for this draft.
+  if (body.size === 1 && body.isDisjointFrom(title)) return false
+  return body.union(title).size >= required
 }
 
 function script(text) {
