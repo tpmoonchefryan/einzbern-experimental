@@ -145,12 +145,20 @@ test('standalone model delivery follows --cwd and rejects a changed head without
   if (!['darwin','linux'].includes(process.platform)) return t.skip('local volume required')
   const dir = mkdtempDisposableSync('/tmp/emx-lab-')
   const original = process.env
-  t.after(() => { process.env = original; dir.remove() })
+  const previousHome = original.HOME
+  t.after(() => {
+    process.env = original
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    dir.remove()
+  })
   const home = realpathSync(dir.path)
   if (process.platform === 'darwin' && statfsSync(home).type !== 0x1a) return t.skip('requires APFS')
   const device = join(home, '.einzbern')
   const cwd = join(home, 'project')
   const path = join(home, 'library')
+  // Keep the native HOME used by os.homedir() in sync with the isolated JS environment.
+  process.env.HOME = home
   process.env = { HOME:home, EINZBERN_HOME:device, EMX_LAB_HOME:home, PATH:original.PATH }
   mkdirSync(device)
   mkdirSync(cwd)

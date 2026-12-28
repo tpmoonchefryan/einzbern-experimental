@@ -84,9 +84,17 @@ test('registered and generic readers share a verified library, isolate governanc
   const dir = mkdtempDisposableSync('/tmp/emx-lab-')
   const home = realpathSync(dir.path)
   const original = process.env
-  t.after(() => { process.env = original; dir.remove() })
+  const previousHome = original.HOME
+  t.after(() => {
+    process.env = original
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    dir.remove()
+  })
   if (process.platform === 'darwin' && statfsSync(home).type !== 0x1a) return t.skip('APFS required')
   const root = join(home, 'test.ether'), device = join(home, '.einzbern')
+  // Keep the native HOME used by os.homedir() in sync with the isolated JS environment.
+  process.env.HOME = home
   process.env = { PATH:original.PATH, HOME:home, EMX_LAB_HOME:home, EINZBERN_HOME:device }
   mkdirSync(device, { mode:0o700 })
   const { initializeLibrary, createProject, recordMinutes, createWork, updateProject } =

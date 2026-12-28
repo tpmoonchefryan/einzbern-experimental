@@ -14,9 +14,17 @@ test('a verified 56s publisher can satisfy a later lease, but no late frame can 
   const scratch = mkdtempDisposableSync('/tmp/emx-lab-')
   const home = realpathSync(scratch.path)
   const original = process.env
-  t.after(() => { process.env = original; scratch.remove() })
+  const previousHome = original.HOME
+  t.after(() => {
+    process.env = original
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    scratch.remove()
+  })
   if (process.platform === 'darwin' && statfsSync(home).type !== 0x1a) return t.skip('APFS required')
   const root = join(home, 'synthetic.ether'), device = join(home, '.einzbern')
+  // Keep the native HOME used by os.homedir() in sync with the isolated JS environment.
+  process.env.HOME = home
   process.env = { PATH: original.PATH, HOME: home, EMX_LAB_HOME: home, EINZBERN_HOME: device }
   mkdirSync(device, { mode: 0o700 })
   const { initializeLibrary, createProject, recordMinutes } =
