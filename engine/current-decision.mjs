@@ -204,37 +204,54 @@ function literal(value) {
     (/[a-z0-9_ ]$/iu.test(part) ? '(?![a-z0-9_-])' : ''), 'iu')
 }
 
-// Supply one original decision, never an inferred value or an entire record.
-// A retired, uncertain or ambiguous match cannot be rescued by ranking.
-function proseEvidence(view, target, rows) {
-  if (target.scope) return failure(target, 'not_found')
-  const object = literal(target.object)
-  const field = literal(target.field)
-  let found
-  let sentence
-  let otherProject = false
-  for (const row of rows) {
-    const matches = row.text.split(/(?<=[。！？!?;；\n])|(?<=\.)\s+/u).filter(part => {
+// Preserve the actual source span. Normalization is only for comparison.
+// A name and field in different clauses cannot establish ownership. The
+// narrow exception is a directly adjacent field assignment with an explicit
+// possessive subject in the preceding clause and no competing subject.
+const separator = /(?<!\d)[,，]|[,，](?!\d)|、|\b(?:and|but|while|whereas)\b|以及|并且|而且|同时|但是|[且而]|[与和](?=[^，,。；;\s]{1,18}(?:的|是|为|[:：]))/iu
+const missing = /无对应|缺少|缺失|空缺|未(?:设置|指定|登记|分配|提供|配置|确定|知|填|记录)|没有|不设|未设|暂无|尚无|无此|不详|不存在|(?:为|是|[:：])\s*无(?:$|[。；])|\b(?:no|none|not|without|missing|unknown|unset|unassigned|unavailable)\b/iu
+const parallel = /分别|各自|\brespectively\b/iu
+
+function fragment(row, object, field) {
+  const spans = []
+  let uncertain = false
+  for (const sentence of row.text.split(/(?<=[。！？!?;；\n])|(?<=\.)\s+/u)) {
+    const normalized = sentence.normalize('NFKC')
+    if (!object.test(normalized) || !field.test(normalized)) continue
+    if (parallel.test(normalized)) return { uncertain: true }
+    const pieces = sentence.split(separator)
+    let matched = false
+    for (let i = 0; i < pieces.length; i++) {
+      const part = pieces[i].trim()
       const text = part.normalize('NFKC')
-      return object.test(text) && field.test(text)
-    })
-    if (!matches.length) continue
-    if (!applicable(row, target)) {
-      otherProject = true
-      continue
+      const key = field.exec(text)
+      if (!key) continue
+      const owner = object.exec(text)
+      if (!owner) {
+        const prev = pieces[i-1]?.normalize('NFKC') ?? ''
+        const subject = object.exec(prev)
+        if (!subject || key.index !== 0 ||
+          !/^(?:的|['’]s\b)/iu.test(prev.slice(subject.index + subject[0].length)) ||
+          !/^\s*(?:[:=]|是|为|在|位于|is\b)/iu.test(text.slice(key[0].length))) continue
+      }
+      matched = true
+      if (missing.test(text) || /[?？]/u.test(text) || /无\s*$/u.test(text.slice(0,key.index)) ||
+        /^(?:编号|代码|名称|备注|说明|历史|别名)/u.test(text.slice(key.index + key[0].length)) ||
+        /(?:备用|备选|历史|旧|前任|原有|上次|曾用)$/u.test(text.slice(0,key.index)) ||
+        /\b(?:previous|old|backup|former|alternate)\s+$/iu.test(text.slice(0,key.index))) {
+        uncertain = true
+        continue
+      }
+      spans.push(part)
     }
-    const state = stateAt(row, view)
-    if (state === 'future' || state === 'expired' || state === 'superseded') continue
-    if (state !== 'valid') return failure(target, state)
-    if (found || matches.length > 1) return failure(target, 'conflict')
-    sentence = matches[0].trim()
-    found = row
+    if (!matched) uncertain = true
   }
-  if (!found) return failure(target, otherProject ? 'project_mismatch' : 'not_found')
-  const result = terminal(view, { ref: found.ref, projectId: target.projectId }, found.ref, [found.ref], found)
-  if (!result.decision) return result
-  return { ...result, status: 'evidence', reason: 'unstructured_source',
-    selected: { text: sentence, sourceStatus: result.status, format: 'prose' } }
+  if (spans.length > 1) return { conflict: true }
+  if (!spans.length && !uncertain) {
+    const full = row.text.normalize('NFKC')
+    uncertain = object.test(full) && field.test(full)
+  }
+  return { text: spans[0], uncertain }
 }
 
 function lookup(view, target, objects) {
@@ -258,8 +275,44 @@ function lookup(view, target, objects) {
     if (active) return failure(target, 'conflict')
     active = row
   }
-  if (!active) return reason === 'not_found' ? proseEvidence(view, target, objects.prose) : failure(target, reason)
-  return terminal(view, target, active.ref, [active.ref], active)
+  const object = literal(target.object)
+  const field = literal(target.field)
+  let evidence
+  let uncertain = false
+  for (const row of objects.prose) {
+    // Addressed amendments are checked against the exact source in terminal.
+    // They are not competing assignments in a different project.
+    if (/#D[1-9]/iu.test(row.text) && unverifiedRelation(row)) continue
+    const hit = fragment(row, object, field)
+    if (!hit.text && !hit.uncertain && !hit.conflict) continue
+    if (target.scope || !applicable(row, target)) {
+      if (reason === 'not_found') reason = target.scope ? 'not_applicable' : 'project_mismatch'
+      continue
+    }
+    const state = stateAt(row, view)
+    if (state === 'future' || state === 'expired' || state === 'superseded') continue
+    if (state === 'withdrawn' || state === 'obsolete') {
+      if (state === 'withdrawn' || reason === 'not_found') reason = state
+      continue
+    }
+    if (state !== 'valid') return failure(target, state)
+    if (hit.conflict || hit.text && active) {
+      return { ...failure(target, 'conflict'), evidenceRefs: active ? [active.ref, row.ref] : [row.ref] }
+    }
+    if (hit.uncertain) {
+      uncertain = true
+      continue
+    }
+    active = row
+    evidence = hit.text
+  }
+  if (uncertain) return failure(target, 'uncertain_attribution')
+  if (!active) return failure(target, reason)
+  if (!evidence) return terminal(view, target, active.ref, [active.ref], active)
+  const result = terminal(view, { ref: active.ref, projectId: target.projectId }, active.ref, [active.ref], active)
+  if (!result.decision) return result
+  return { ...result, status: 'evidence', reason: 'unstructured_source',
+    selected: { text: evidence, sourceStatus: result.status, format: 'prose' } }
 }
 
 /** Internal resolution result. Only deliverDecisions projects it for the host. */

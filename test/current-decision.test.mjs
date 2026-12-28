@@ -219,3 +219,54 @@ test('plain evidence is one sentence, never a guessed field or a rescue for a re
   const withdrawn = entry(3, '撤回', { declarations:{ withdraws:[ref(1)] } })
   assert.equal(ask(project([first,withdrawn]), query).status, 'withdrawn')
 })
+
+test('format and insertion order do not decide a current value across applicable sources', () => {
+  const one = entry(1, 'object=山岚;field=站台;value=西')
+  const two = entry(2, '山岚的站台在北面。')
+  const target = { object:'山岚', field:'站台' }
+  for (const rows of [[one,two], [two,one]]) {
+    const gen = project(rows)
+    assert.equal(ask(gen,target).status, 'conflict')
+    assert.equal(ask(gen,target,{ asOf:time(1) }).value, '西')
+    assert.equal(ask(gen,ref(1),{ history:true }).value, '西')
+  }
+  const gen = project([one,{ ...two, projectId:'project:b' }])
+  assert.equal(ask(gen,target).status, 'conflict')
+  assert.equal(ask(gen,{ ...target, projectId:'project:a' }).value, '西')
+  assert.equal(ask(gen,{ ...target, projectId:'project:b' }).text, two.decisions[0])
+  assert.equal(ask(gen,{ ...target, projectId:'project:c' }).status, 'unknown')
+  const newer = { ...two, declarations:{ supersedes:[{ decision:ref(1), by:ref(2) }] } }
+  assert.equal(ask(project([one,newer]),target).text, two.decisions[0])
+  const prior = { ...one, id:'minutes:m3', recordedAt:time(3),
+    declarations:{ supersedes:[{ decision:ref(2), by:ref(3) }] } }
+  assert.equal(ask(project([two,prior]),target).value, '西')
+})
+
+test('parallel claims are not a shared bag of object names, fields and values', () => {
+  const cases = [
+    ['雾灯的站台在东侧，桦木的窗口是十二号。','雾灯','窗口',null],
+    ['雾灯未设置窗口，桦木的窗口是十二号。','雾灯','窗口',null],
+    ['雾灯的站台在东侧，桦木的站台在西侧。','雾灯','站台','雾灯的站台在东侧'],
+    ['雾灯的站台在东侧，窗口是十二号。','雾灯','窗口','窗口是十二号。'],
+    ['雾灯的站台在东侧，窗口是十二号。','雾灯','站台','雾灯的站台在东侧'],
+    ['雾灯与桦木的站台分别是东、西。','雾灯','站台',null],
+    ['雾灯无窗口，桦木的窗口是十二号。','雾灯','窗口',null],
+    ['雾灯的站台编号是七。','雾灯','站台',null],
+    ['雾灯的站台在东侧。桦木的窗口是十二号。','雾灯','窗口',null],
+    ['Willow has no berth, Maple uses berth 52.','Willow','berth',null],
+    ['Willow uses gate 81, Maple uses berth 52.','Willow','berth',null],
+    ['Willow uses berth 20, Maple uses berth 52.','Maple','berth','Maple uses berth 52.'],
+    ['Willow uses berth 20 and gate 81.','Willow','berth','Willow uses berth 20'],
+    ['The gate of Maple is 34, but the gate of Willow is 91.','Maple','gate','The gate of Maple is 34'],
+  ]
+  for (const [text,object,field,expected] of cases) {
+    const result = deliverDecisions(project([entry(1,text)]), [{object,field}])
+    if (expected) {
+      assert.equal(result.results[0].text, expected, text)
+      assert.ok(text.includes(expected))
+    } else {
+      assert.deepEqual(result.context, [], text)
+      assert.notEqual(result.results[0].reason, 'not_found')
+    }
+  }
+})
