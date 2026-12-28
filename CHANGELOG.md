@@ -5,6 +5,9 @@
 - Search the connected library across projects. Include project entities and unassigned knowledge. Resolve a single registered library for read-only recall from an unregistered directory.
 - Reuse a verified resident view for supported body reads. Check the source and current references again before delivery.
 - Compare related drafts across projects, prepare experience drafts for review and support an explicit follow-up search when a task receives new evidence.
+- Maintain resident search postings and successor links as records change. Verify the full incoming snapshot before replacing the current view.
+- Resolve requests for a linked entity’s attributes separately from the identifier in the question. Preserve the original delivery budget and mandatory references.
+- Check support for individual minutes suggestions. Let waiting clients take over a stalled projection within the existing deadline for read-only draft checks.
 - Keep the stable 5.11.1 protocol, model bundle 1.0.0 and existing telemetry preference. New devices start with telemetry off.
 
 ## 6.0.0-experimental.5 (development)

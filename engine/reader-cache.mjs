@@ -55,6 +55,7 @@ export function createReaderCache({ createIndex, published, capacity = 12, bodyO
     libraries.delete(key)
   }
   function publish(req, root, data, proof, source) {
+    const start = performance.now()
     const key = req.workspaceId
     const previous = libraries.get(key)?.gen
     requireValue(key && req.epoch && data.workspaceId === key && data.epoch === req.epoch &&
@@ -65,10 +66,8 @@ export function createReaderCache({ createIndex, published, capacity = 12, bodyO
     const accepted = Date.now()
     requireValue(expires >= accepted && (!proof || proof()), 'snapshot_changed')
     const valid = (now = Date.now()) => libraries.get(key)?.gen === gen && accepted <= now && now <= expires
-    const start = performance.now()
     const gen = prepare({ ...data, root, expires, header: targets.get(req.project), indexScope: key }, valid,
-      previous?.root === root ? previous : undefined)
-    gen.delta.indexMs = performance.now() - start
+      previous?.root === root ? previous : undefined, { resident: true })
     gen.index = createIndex?.(gen, key)
     // Preparation is synchronous. Until all invariants hold the old pointer
     // stays live, even if a malformed update raises during graph compilation.
@@ -77,6 +76,7 @@ export function createReaderCache({ createIndex, published, capacity = 12, bodyO
     if (previous) remove(key)
     if (libraries.size >= capacity) remove(libraries.keys().next().value)
     libraries.set(key, { gen, targets, views: new Map([[req.project, gen]]) })
+    gen.delta.publishMs = performance.now() - start
     published?.(key, gen)
     return gen
   }

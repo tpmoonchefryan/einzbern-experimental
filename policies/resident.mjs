@@ -7,7 +7,7 @@ import { challengeFor, comparisonLinks, comparisonTitle, comparisonVerdict, curr
   fragmentOnly, leadingGroup, relatedNote, scopedFragmentChoice, semanticChoice, unsupportedTerm } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
-import { forAdvice, draftSuggestions } from './advice.mjs'
+import { forAdvice, draftSuggestions, minuteSuggestions } from './advice.mjs'
 export { forAdvice }
 
 // Only this function turns ranked references into text. A native fallback gets
@@ -27,9 +27,9 @@ export async function decide(generation, runtime, req, start = performance.now()
   const mode = projectedMode(slot, kind, runtime.readPolicy)
   const eligible = read && mode === 'fusion' && !hard.named.length && !hard.pins.length && query.length <= 384
   const index = read && recallIndex(generation)
-  const entity = eligible && index.entityEvidence(query)
-  const compare = eligible && !entity && pool.length >= 3 && pool.length <= 12
-  const groups = eligible && !entity && limit >= 2 && pool.length > 12 && comparisonLinks(generation, hard)
+  const anchor = eligible && index.entityEvidence(query)
+  const compare = eligible && !anchor && pool.length >= 3 && pool.length <= 12
+  const groups = eligible && !anchor && limit >= 2 && pool.length > 12 && comparisonLinks(generation, hard)
   const job = compare ? { ...execution, subject: querySubject(query) ?? query }
     : groups ? { ...execution, compareGroups: true } : execution
   const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind,
@@ -37,8 +37,9 @@ export async function decide(generation, runtime, req, start = performance.now()
   const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
   const focusRead = read && (mode === 'fusion' || mode === 'assisted')
   const ranked = n === 0 ? [] : selectedRefs(prediction, { selection: 'ranked', limit: n })
-  // Keep the model's complete decision and abstention in the trace. A single
-  // declared entity can be resolved without trusting a lexical near match.
+  // Only an accepted ranking may break a tie between grounded targets.
+  // Keep the original ranking and abstention in the trace.
+  const entity = anchor?.alternative && anchor.alternative === ranked[0] ? index.entityEvidence(query, ranked) : anchor
   const resolved = entity && (!prediction.abstain || prediction.reason_code === 'NO_TERM_SUPPORT')
   let { chosen, focus } = resolved
     ? { chosen: entity.selected.slice(0, n), focus: entity.reason }
@@ -56,6 +57,8 @@ export async function decide(generation, runtime, req, start = performance.now()
   if (!read && kind === 'card') {
     const matched = new Set(prediction.matched_refs)
     chosen = ranked.filter(ref => matched.has(ref))
+  } else if (!read) {
+    chosen = minuteSuggestions(pool, query, ranked, prediction)
   }
   let retry
   let comparison
@@ -155,15 +158,19 @@ export async function decide(generation, runtime, req, start = performance.now()
   if (read) {
     // Keep explicit abstentions, cross-language checks and bounded assistance.
     // Fuse the ordinary semantic selections with the same native pool.
-    let scored = resolved ? entity.selected.length : 0
+    let scored = resolved ? entity.considered.length : 0
     if (mode === 'fusion' && !focus && !prediction.abstain && chosen.length) {
       const fused = index.fuse(query, projectId, chosen, hard)
       scored = fused.ranked
       chosen = fused.selected.filter(ref => !hard.pins.includes(ref)).slice(0, n)
     }
     if (hard.named.length && !hard.pins.length) chosen = []
-    const packed = deliver(generation.hits, hard, chosen, header.perPromptBytes,
-      focusRead ? limit : Infinity)
+    const maxRefs = focusRead ? limit : Infinity
+    let packed = deliver(generation.hits, hard, chosen, header.perPromptBytes, maxRefs)
+    // A shorter supporting reference cannot answer in place of the target.
+    if (resolved && entity.reason === 'entity_link' && !packed.refs.includes(entity.selected[0])) {
+      packed = deliver(generation.hits, hard, [], header.perPromptBytes, maxRefs)
+    }
     requireValue(packed.refs.length <= limit, 'mandatory_exceeds_limit')
     const { context, ...rest } = packed
     result = rest

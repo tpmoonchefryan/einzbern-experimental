@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { draftBudget } from './recovery.mjs'
+import { draftBudget, projectionLease } from './recovery.mjs'
 import { requireValue } from '../runtime/contract.mjs'
 
 // A client that failed its final filesystem check may notify queued W
@@ -24,12 +24,15 @@ export function draftTickets() {
 // exact registry scope and snapshot. A wakeup never authorizes a response.
 export function projectionGate({ timeout = 8000, capacity = 48, boundTimeout = draftBudget } = {}) {
   const groups = new Map()
-  function finish(key, group, result) {
+  function wake(key, group, result) {
     if (groups.get(key) !== group || !group) return
     groups.delete(key)
     clearTimeout(group.timer)
-    group.detach?.()
     group.resolve(result)
+  }
+  function finish(key, group, result) {
+    group?.detach?.()
+    wake(key, group, result)
   }
   return {
     wait(scope, epoch, owner, peer) {
@@ -42,23 +45,25 @@ export function projectionGate({ timeout = 8000, capacity = 48, boundTimeout = d
         const group = Promise.withResolvers()
         group.owner = owner
         groups.set(key, group)
-        // A W client that can publish on the same authenticated connection
-        // is observable until it closes. Give one such builder the existing
-        // draft deadline, never a fresh budget on each message. Older clients
-        // switch sockets, so they still need the short detached lease.
-        const lost = () => finish(key, group, 'projection_lost')
         if (peer) {
-          group.detach = () => peer.off('close', lost)
-          peer.once('close', lost)
-          if (peer.destroyed) {
+          const lost = () => finish(key, group, 'projection_lost')
+          if (peer.destroyed) return lost()
+          // A slow builder can still submit a verified projection after it
+          // loses exclusivity. Its close/deadline only owns this connection.
+          const deadline = setTimeout(() => {
             lost()
-            return
+            peer.destroy()
+          }, Math.min(boundTimeout, draftBudget))
+          deadline.unref()
+          group.detach = () => {
+            clearTimeout(deadline)
+            peer.off('close', lost)
           }
+          peer.once('close', lost)
         }
-        group.timer = setTimeout(() => {
-          lost()
-          peer?.destroy()
-        }, peer ? Math.min(boundTimeout, draftBudget) : timeout)
+        // Drop the reservation before waking followers. Their existing W
+        // retry path rechecks the source and elects one builder on a miss.
+        group.timer = setTimeout(() => wake(key, group, 'projection_lost'), peer ? projectionLease : timeout)
         group.timer.unref()
       }
     },

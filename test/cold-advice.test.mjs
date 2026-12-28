@@ -3,9 +3,12 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { admission } from '../hosts/admission.mjs'
+import { advise } from '../hosts/advisory.mjs'
 import { continuation, projectionGate } from '../hosts/projections.mjs'
-import { draftBudget } from '../hosts/recovery.mjs'
+import { draftBudget, projectionLease } from '../hosts/recovery.mjs'
+import { createIndex } from '../policies/availability.mjs'
 
 function connection() {
   const socket = new EventEmitter()
@@ -18,24 +21,114 @@ function connection() {
 }
 
 const pending = async p => assert.equal(await Promise.race([p, Promise.resolve('waiting')]), 'waiting')
+const binding = { libraryId: 'lib', libraryPath: '/lib', entry: { projectId: 'p', projectPath: '/work' } }
 
-test('one connected builder covers all 63 peers through a long library verification', async t => {
+test('one connected builder covers all 63 peers until the last millisecond of its lease', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const gate = projectionGate()
   const socket = connection()
   assert.equal(gate.wait('L/P', 'one', randomUUID(), socket), undefined)
   const peers = Array.from({ length: 63 }, () => gate.wait('L/P', 'one', randomUUID(), connection()))
   assert(peers.every(p => p && p === peers[0]))
-  for (let n = 0; n < 7; n++) {
-    t.mock.timers.tick(8000)
-    await pending(peers[0])
-  }
+  t.mock.timers.tick(projectionLease - 1)
+  await pending(peers[0])
   assert.equal(socket.listenerCount('close'), 1)
   gate.published('L/P', 'one')
   assert((await Promise.all(peers)).every(x => x === 'published'))
   assert.equal(socket.listenerCount('close'), 0)
-  t.mock.timers.tick(9000)
+  t.mock.timers.tick(draftBudget)
   assert.equal(socket.destroyed, false)
+})
+
+test('63 mixed drafts rebind once behind a connected stall and elect a single replacement', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const gate = projectionGate()
+  const original = connection(), id = randomUUID()
+  assert.equal(gate.wait('lib', 'one', id, original), undefined)
+  const ready = Promise.withResolvers(), minutes = Promise.withResolvers()
+  const gen = { eligible: [{ kind: 'minutes' }, { kind: 'card' }], valid: () => true }
+  const primed = []
+  const index = createIndex(gen, async (slot, pool, request, kind) => {
+    primed.push(kind)
+    if (kind === 'minutes') await minutes.promise
+  })
+  let clock = 0, builds = 0, completed = 0
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  async function advance(ms) {
+    clock += ms
+    t.mock.timers.tick(ms)
+    await nextTurn()
+  }
+  const drafts = Array.from({ length: 63 }, (_, i) => advise(async control => {
+    const socket = connection()
+    try {
+      control.checkScope(binding, { user: '/user', key: 'a'.repeat(64) })
+      control.mark('request')
+      const other = gate.wait('lib', 'one', randomUUID(), socket)
+      if (other) {
+        const status = await other
+        if (status !== 'published') throw Error(status)
+      } else {
+        builds++
+        await ready.promise
+        gate.published('lib', 'one')
+      }
+      await index.start(i % 2 ? 'minutes' : 'card')
+      completed++
+      return { response: { headEventHash: 'one', suggestions: [] },
+        diagnostic: { route: 'model', head: 'one', slot: 'W' } }
+    } finally {
+      socket.destroy()
+    }
+  }, pause, () => clock))
+  await advance(15000)
+  await advance(50) // first W backoff is 25–49 ms
+  assert.equal(builds, 1)
+  gate.abandoned('lib', 'one', id, true)
+  original.destroy()
+  ready.resolve()
+  await nextTurn()
+  assert.equal(completed, 32)
+  assert.deepEqual(index.state(), { R: 'cold', minutes: 'building', card: 'ready' })
+  minutes.resolve()
+  const results = await Promise.all(drafts)
+  assert.equal(completed, 63)
+  assert.deepEqual(primed.sort(), ['card', 'minutes'])
+  for (const { diagnostic } of results) {
+    assert.deepEqual(diagnostic.retries, ['projection_lost'])
+    assert.equal(diagnostic.retryDetails[0].elapsedMs, 15000)
+    assert.equal(diagnostic.elapsedMs, clock)
+  }
+})
+
+test('repeated stalls consume the original draft budget even when the last lease has time left', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const gate = projectionGate()
+  let elapsed = 0
+  function spend(ms) {
+    elapsed += ms
+    t.mock.timers.tick(ms)
+  }
+  await assert.rejects(advise(async control => {
+    control.checkScope(binding, { user: '/user', key: 'a'.repeat(64) })
+    control.mark('request')
+    const peer = connection()
+    assert.equal(gate.wait('lib', 'one', randomUUID(), peer), undefined)
+    const waiter = gate.wait('lib', 'one', randomUUID())
+    try {
+      spend(Math.min(control.remaining(), projectionLease))
+      control.remaining()
+      throw Error(await waiter)
+    } finally {
+      peer.destroy()
+    }
+  }, spend, () => elapsed), error => {
+    assert.equal(error.message, 'service_deadline')
+    assert.equal(error.diagnostic.attempts, 4)
+    assert.deepEqual(error.diagnostic.retries, Array(3).fill('projection_lost'))
+    assert.equal(error.diagnostic.elapsedMs, draftBudget)
+    return true
+  })
 })
 
 test('a crashed builder wakes peers immediately, without affecting another scope or retry', async t => {
@@ -73,14 +166,19 @@ test('a hung builder cannot renew the W deadline or retain a ticket after timeou
   gate.wait('L/P', 'one', randomUUID(), socket)
   const peer = gate.wait('L/P', 'one', randomUUID())
   t.mock.timers.tick(draftBudget - 1)
-  await pending(peer)
+  assert.equal(await peer, 'projection_lost')
+  assert.equal(socket.destroyed, false)
   assert.equal(take(), undefined)
+  const successor = connection()
+  assert.equal(gate.wait('L/P', 'one', randomUUID(), successor), undefined)
   const late = gate.wait('L/P', 'one', randomUUID())
   t.mock.timers.tick(1)
-  assert.equal(await late, 'projection_lost')
-  assert.equal(await peer, 'projection_lost')
+  await pending(late)
   assert.equal(socket.destroyed, true)
   assert(take())
+  gate.published('L/P', 'one')
+  assert.equal(await late, 'published')
+  assert.equal(successor.destroyed, false)
 })
 
 test('closed, explicitly abandoned and old-style owners never leave a lasting reservation', async t => {

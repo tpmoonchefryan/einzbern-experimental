@@ -153,8 +153,14 @@ test('W separates minutes from cards, strips relations and never sends draft tex
   const options = { query: '写入草稿', slot: 'W', mode: 'lora', at }
   const cards = await live(lib, runner(), { ...options, kind: 'card' })
   assert.deepEqual(cards.response.suggestions, ['card:1'])
+  const unrelated = await live(lib, runner(), options)
+  assert.deepEqual(unrelated.response.suggestions, [])
+  assert.equal(unrelated.trace.fallback, null)
+  lib.minutes[2].decisions[0].text = '写入草稿前检查来源'
+  lib.minutes[3].decisions[0].text = '写入草稿后核对版本'
   const minutes = await live(lib, runner(), options)
   assert.deepEqual(minutes.response.suggestions, [current, 'minutes:d#D1'])
+  assert.deepEqual(minutes.trace.model.selected, minutes.response.suggestions)
   assert.equal(JSON.stringify(minutes.response).includes('supersede'), false)
   lib.response.knowledgeReasonCode = 'KNOWLEDGE_PARTIAL_STATE'
   const degraded = await live(lib, runner(), { ...options, kind: 'card' })

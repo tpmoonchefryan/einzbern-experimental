@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { candidateHits, compileConstraints, deliver } from './delivery.mjs'
+import { resolveEntityTarget } from './entity-target.mjs'
+import { Postings } from './index-table.mjs'
 import { requireValue } from '../runtime/contract.mjs'
 
 const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
@@ -64,6 +66,33 @@ function lexicalFields(row) {
   return fields
 }
 
+function residentTables(prior) {
+  return {
+    lexical: new Postings(prior?.lexical),
+    aliases: new Postings(prior?.aliases),
+    entities: new Postings(prior?.entities),
+    namespaces: new Postings(prior?.namespaces),
+    incoming: new Postings(prior?.incoming),
+    classes: new Postings(prior?.classes),
+  }
+}
+
+function updateRow({ lexical, aliases, entities, namespaces, incoming, classes }, row, include) {
+  const { ref } = row
+  const { names, words } = lexicalFields(row)
+  for (const name of names) aliases.update(name, ref, include)
+  for (const word of words) lexical.update(word, ref, include)
+  for (const type of row.types ?? []) classes.update(type, ref, include)
+  for (const id of row.entityIds ?? []) {
+    const key = normalize(id)
+    namespaces.update(namespaceOf(key), ref, include)
+    entities.update(key, ref, include)
+  }
+  for (const link of row.relations ?? []) {
+    if (link.type !== 'entity') incoming.update(link.ref, ref, include)
+  }
+}
+
 // All modes see the same authority-approved pool. Labels only adjust scores
 // after the query supplies independent lexical, semantic or relationship evidence.
 export function createRecallIndex(view, mode = 'hybrid') {
@@ -106,6 +135,19 @@ export function createRecallIndex(view, mode = 'hybrid') {
     }
   }
 
+  return bindIndex({ pool, byRef, hits, constraints }, mode,
+    { lexical, aliases, entities, namespaces, incoming, classes })
+}
+
+function bindIndex({ pool, byRef, hits, constraints }, mode, tables) {
+  const { lexical, aliases, entities, namespaces, incoming, classes } = tables
+  const useEntities = Boolean(entities)
+
+  function hasType(type, ref) {
+    const members = classes.get(type)
+    return Array.isArray(members) ? members.includes(ref) : members?.has(ref)
+  }
+
   function neighbors(ref) {
     const row = byRef.get(ref)
     const links = new Set(incoming.get(ref))
@@ -119,22 +161,10 @@ export function createRecallIndex(view, mode = 'hybrid') {
     return [...links].filter(id => hits.has(id))
   }
 
-  // A complete identifier from a known namespace is independent evidence.
-  // Ordinary words, partial names and multiple current owners are inconclusive.
-  function entityEvidence(query) {
-    if (!namespaces.size) return
-    const terms = [...tokens(normalize(query))].filter(term => namespaces.has(namespaceOf(term)))
-    if (terms.length !== 1) return
-    const [term] = terms
-    const owners = entities.get(term)
-    if (!owners && !lexical.has(term) && /[\d:/#]/u.test(term)) {
-      return { selected: [], reason: 'entity_not_found' }
-    }
-    if (owners?.length !== 1) return
-    const [ref] = owners
-    const links = related.test(query) ? neighbors(ref) : []
-    if (links.length > 1) return
-    return { selected: [...links, ref], reason: links.length ? 'entity_link' : 'exact_entity' }
+  function entityEvidence(query, semantic = []) {
+    if (!useEntities) return
+    return resolveEntityTarget({ query, semantic, entities, namespaces, lexical, neighbors,
+      byRef, tokens, normalize, namespaceOf, related })
   }
 
   function rank({ query, projectId, types, entityIds = [], semantic = [], semanticOnly = false }, hard, timing) {
@@ -168,6 +198,19 @@ export function createRecallIndex(view, mode = 'hybrid') {
         start = performance.now()
       }
       if (useEntities) {
+        const entity = !hard.pins.length && !hard.named?.length && !entityIds.length &&
+          entityEvidence(query, [...semanticRefs])
+        if (entity) {
+          if (timing) {
+            timing.associationMs = performance.now() - start
+            start = performance.now()
+          }
+          const ranked = new Set(scores.keys())
+          for (const ref of entity.considered) ranked.add(ref)
+          if (timing) timing.rankMs = performance.now() - start
+          return { selected: entity.selected, ranked: ranked.size,
+            target: entity.reason === 'entity_link' ? entity.selected[0] : undefined }
+        }
         for (const word of terms) for (const ref of entities.get(word) ?? []) boost(ref, 10)
         for (const id of entityIds) for (const ref of entities.get(normalize(id)) ?? []) boost(ref, 10)
         if (related.test(text)) {
@@ -187,7 +230,7 @@ export function createRecallIndex(view, mode = 'hybrid') {
       for (const ref of scores.keys()) {
         const row = byRef.get(ref)
         if (projectId && row.projectIds?.includes(projectId)) boost(ref, 0.25)
-        if (classes && hints.some(type => classes.get(type)?.has(ref))) boost(ref, 0.5)
+        if (classes && hints.some(type => hasType(type, ref))) boost(ref, 0.5)
       }
     }
     const ordered = [...scores].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : a > b ? 1 : 0))
@@ -214,6 +257,10 @@ export function createRecallIndex(view, mode = 'hybrid') {
     try {
       requireValue(!hard.unresolved.length, 'unresolved_successor')
       result = deliver(hits, hard, ranking.selected, budget, limit)
+      // A shorter anchor must not stand in for an omitted answer.
+      if (ranking.target && !result.refs.includes(ranking.target)) {
+        result = deliver(hits, hard, [], budget, limit)
+      }
     } catch (error) {
       if (!['mandatory_over_budget', 'mandatory_exceeds_limit', 'unresolved_successor'].includes(error.message)) throw error
       withheld = error.message
@@ -236,6 +283,34 @@ export function createRecallIndex(view, mode = 'hybrid') {
 }
 
 const indexes = new WeakMap()
+
+// Rebind the search functions to this exact snapshot. Only the postings may
+// be shared. Never retain the previous generation's hits, constraints or rows.
+export function maintainRecallIndex(generation, previous, changed, retired) {
+  const { workspaceId, pool, delta } = generation
+  const prior = previous && indexes.get(previous.pool)
+  requireValue(!prior || prior.workspaceId === workspaceId, 'scope_mismatch')
+  const tables = residentTables(prior?.tables)
+  delta.indexMode = prior?.tables ? 'incremental' : 'full'
+  delta.unindexedRows = 0
+  delta.indexedRows = 0
+  if (prior?.tables) {
+    for (const row of retired) {
+      if (!previous.hits.has(row.ref)) continue
+      updateRow(tables, row, false)
+      delta.unindexedRows++
+    }
+  }
+  for (const row of prior?.tables ? changed : pool) {
+    requireValue(!row.source?.workspaceId || row.source.workspaceId === workspaceId, 'scope_mismatch')
+    if (!generation.hits.has(row.ref)) continue
+    updateRow(tables, row, true)
+    delta.indexedRows++
+  }
+  const index = bindIndex(generation, 'hybrid', tables)
+  indexes.set(pool, { index, tables, workspaceId })
+}
+
 export function recallIndex(generation) {
   const pool = generation.pool ?? generation.candidates
   const cached = indexes.get(pool)

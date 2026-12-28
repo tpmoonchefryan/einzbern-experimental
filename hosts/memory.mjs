@@ -137,6 +137,7 @@ async function handle(req, socket) {
       return { response: {} }
     }
     requireValue(['minutes','card'].includes(req.kind), 'invalid_write_kind')
+    requireValue(!socket.destroyed, 'service_closed')
   }
   if (req.slot === 'T') {
     const silent = { epoch: req.epoch, response: { action: 'silent', recorded: false } }
@@ -180,17 +181,22 @@ async function handle(req, socket) {
     req.query.trim() && !req.query.includes('\0') && req.query.isWellFormed() &&
     typeof req.host === 'string' && ['codex', 'antigravity', 'claude-code', 'kiro', 'devin',
       'opencode', 'dsh', 'cli'].includes(req.host), 'invalid_request')
-  let sharedProjection = false
+  const timing = req.slot === 'W' && req.profile === true ? { sharedProjection: false } : undefined
   if (req.slot === 'W' && !req.projection) {
     const current = projects.get(key, req.project)
     if (req.stale) drafts.cancel(current, req.stale, req.epoch)
     if (!current || current.epoch !== req.epoch || !current.valid()) {
       const other = publishing.wait(key, req.epoch, req.id, req.inline === true ? socket : undefined)
       if (other) {
+        const since = timing && performance.now()
         const result = await other
+        requireValue(!socket.destroyed, 'service_closed')
         requireValue(enabled(), 'inactive')
         requireValue(result === 'published', result)
-        sharedProjection = true
+        if (timing) {
+          timing.sharedProjection = true
+          timing.projectionWaitMs = Math.round((performance.now() - since) * 100) / 100
+        }
       }
     }
   }
@@ -206,7 +212,6 @@ async function handle(req, socket) {
   // original path and preserve the full CLI evidence on supported requests.
   if (req.host !== 'cli') requireValue(!gen.header.governanceReview.references.length, 'targeted_review')
   const kind = req.slot === 'R' ? 'R' : req.kind
-  const timing = req.slot === 'W' && req.profile === true ? { sharedProjection } : undefined
   const pending = req.slot === 'W' && drafts.open(gen)
   const waiting = timing && performance.now()
   const primed = await gen.index.wait(kind, indexWait(req.slot, gen.eligible.length, req.followIndex))

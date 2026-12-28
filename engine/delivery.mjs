@@ -31,45 +31,64 @@ export function compileConstraints(candidates, byId = new Map(candidates.map(c =
   const linked = new Map()
   const unresolved = []
   for (const item of candidates) {
-    alias(item.ref, item.ref)
+    candidateAliases(item, alias)
     if (item.kind === 'minutes') {
-      const [id, clause] = item.ref.split('#')
+      const [id] = item.ref.split('#')
       if (!byMinutes.has(id)) byMinutes.set(id, [])
       byMinutes.get(id).push(item.ref)
-      alias((item.key ?? id) + '#' + clause, item.ref)
-      alias(item.key ?? id, id)
-      alias(id, id)
-    } else if (item.key && item.key !== item.ref) {
-      alias(item.key, item.ref)
     }
-  }
-  function successor(ref) {
-    const visited = new Set()
-    let current = byId.get(ref)
-    while (current && current.status !== 'valid') {
-      requireValue(!visited.has(current.ref), 'successor_cycle')
-      visited.add(current.ref)
-      if (!current.successor) return null
-      current = byId.get(current.successor)
-      if (!current) unresolved.push(ref)
-    }
-    return current?.ref ?? null
   }
   for (const item of candidates) {
-    const refs = new Set()
-    for (const link of item.decidedIn ?? []) {
-      for (const ref of byMinutes.get(link) ?? [link]) {
-        if (byId.get(ref)?.status !== 'obsolete') continue
-        const valid = successor(ref)
-        if (valid) refs.add(valid)
-      }
-    }
-    if (refs.size) linked.set(item.ref, [...refs])
+    if (!item.decidedIn?.length) continue
+    const refs = linkedSuccessors(item, byId, byMinutes, unresolved)
+    if (refs.length) linked.set(item.ref, refs)
   }
-  const missing = [...new Set(unresolved)]
+  return constraintQuery(byId, byMinutes, aliases, linked, [...new Set(unresolved)])
+}
+
+export function candidateAliases(item, alias) {
+  alias(item.ref, item.ref)
+  if (item.kind === 'minutes') {
+    const [id, clause] = item.ref.split('#')
+    alias((item.key ?? id) + '#' + clause, item.ref)
+    alias(item.key ?? id, id)
+    alias(id, id)
+  } else if (item.key && item.key !== item.ref) {
+    alias(item.key, item.ref)
+  }
+}
+
+function successor(ref, byId, unresolved, dependencies) {
+  const visited = new Set()
+  let current = byId.get(ref)
+  while (current && current.status !== 'valid') {
+    requireValue(!visited.has(current.ref), 'successor_cycle')
+    visited.add(current.ref)
+    if (!current.successor) return null
+    dependencies?.add(current.successor)
+    current = byId.get(current.successor)
+    if (!current) unresolved.push(ref)
+  }
+  return current?.ref ?? null
+}
+
+export function linkedSuccessors(item, byId, byMinutes, unresolved, dependencies) {
+  const refs = new Set()
+  for (const link of item.decidedIn) {
+    dependencies?.add(link)
+    for (const ref of byMinutes.get(link) ?? [link]) {
+      dependencies?.add(ref)
+      if (byId.get(ref)?.status !== 'obsolete') continue
+      const valid = successor(ref, byId, unresolved, dependencies)
+      if (valid) refs.add(valid)
+    }
+  }
+  return [...refs]
+}
+
+export function constraintQuery(byId, byMinutes, aliases, linked, missing) {
   return (query, native = []) => {
-    unresolved.length = 0
-    unresolved.push(...missing)
+    const unresolved = [...missing]
     const pins = new Set()
     const named = new Set()
     for (const token of query.normalize('NFKC').match(/[A-Za-z0-9_:/-]+(?:\.[A-Za-z0-9_:/-]+)*(?:#D\d+)?/giu) ?? []) {
@@ -80,7 +99,7 @@ export function compileConstraints(candidates, byId = new Map(candidates.map(c =
       const targets = group ? group.filter(r => native.includes(r)) : [ref]
       if (group && !targets.length) targets.push(group.find(r => byId.get(r).status === 'valid') ?? group[0])
       for (const target of targets) {
-        const active = successor(target)
+        const active = successor(target, byId, unresolved)
         if (active) pins.add(active)
         for (const next of linked.get(target) ?? []) pins.add(next)
       }

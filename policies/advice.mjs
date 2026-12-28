@@ -121,7 +121,78 @@ function commonSubject(title, draft) {
   return shared.size >= 2
 }
 
-// The model's abstention, per-card support check and top-three cutoff have
+// The agenda title may be shared by many unrelated clauses. Require evidence
+// from the decision itself before counting any words from that title.
+const functionWords = new Set(('a an the and or but is are was were be been being do does did can could will would ' +
+  'should may might must have has had to by for of at in on into over out from with as that these those this it its ' +
+  'how what when where which who why if then than so me my we us our you your they them their he she his her about up').split(' '))
+
+function decisionTerms(text) {
+  const terms = new Set()
+  for (const part of text.normalize('NFKC').toLowerCase().split(/(\p{Script=Han}+)/u)) {
+    if (/\p{Script=Han}/u.test(part)) {
+      const chars = Array.from(part)
+      for (let i = 1; i < chars.length; i++) terms.add(chars[i - 1] + chars[i])
+    } else {
+      for (const token of part.match(/[\p{L}\p{N}_]{2,}/gu) ?? []) {
+        if (!functionWords.has(token)) terms.add(token)
+      }
+    }
+  }
+  return terms
+}
+
+function supportsDraft(row, draft, terms) {
+  if (relationTo(row, draft).relation !== 'coexist') return true
+  const body = decisionTerms(row.text)
+  if (body.isDisjointFrom(terms)) return false
+  const words = body.union(decisionTerms(row.title ?? ''))
+  return terms.intersection(words).size >= (terms.size >= 8 ? 3 : Math.min(terms.size, 2))
+}
+
+function script(text) {
+  const han = /\p{Script=Han}/u.test(text)
+  const latin = /\p{Script=Latin}/u.test(text)
+  return han === latin ? null : han ? 'han' : 'latin'
+}
+
+// Unlike the card worker, the minutes adapter makes one abstention decision
+// for the entire draft. Its next two scores need not be relevant decisions.
+export function minuteSuggestions(pool, query, ranked, prediction) {
+  if (prediction.abstain || !ranked.length) return []
+  const top = prediction.ranked.slice(0, ranked.length)
+  requireValue(ranked.length <= 3 && ranked.every((ref, i) => ref === top[i]?.ref), 'invalid_advice')
+  if (prediction.matched_refs !== undefined) {
+    requireValue(Array.isArray(prediction.matched_refs), 'invalid_advice')
+    const supported = new Set(prediction.matched_refs)
+    return ranked.filter(ref => supported.has(ref))
+  }
+  const byRef = references.get(pool) ?? new Map(pool.map(row => [row.ref, row]))
+  const draft = statements(query)
+  const terms = decisionTerms(query)
+  const supported = ranked.filter(ref => {
+    const row = byRef.get(ref)
+    requireValue(row?.kind === 'minutes' && row.status === 'valid', 'invalid_advice')
+    return supportsDraft(row, draft, terms)
+  })
+  if (supported.length) return supported
+
+  // A pure Han/Latin translation cannot share words. Preserve one distinct
+  // semantic leader across scripts, never a tied or below-average alternative.
+  const language = script(query)
+  if (!language || !terms.size) return []
+  const mean = top.reduce((sum, item) => sum + item.score, 0) / top.length
+  const translations = top.filter(item => {
+    const text = byRef.get(item.ref).text
+    const target = script(text)
+    return target && target !== language && decisionTerms(text).size
+  })
+  const [first, second] = translations
+  if (!first || first.score === second?.score || top.length > 1 && first.score <= mean) return []
+  return [first.ref]
+}
+
+// The model's abstention, per-item support check and top-three cutoff have
 // already run. Classifying the proposed links must never introduce a new ref.
 export function draftSuggestions(pool, query, selected) {
   requireValue(Array.isArray(selected) && selected.length <= 3 && new Set(selected).size === selected.length,

@@ -92,6 +92,7 @@ function candidate(row, fields, workspaceId) {
   const tags = unique([...(row.tags ?? []), ...(row.types ?? []).filter(label => !types.has(label))])
   const labels = [...(row.types ?? []), ...(fields.types ?? []), kind, ...tags]
   const aliases = unique([...(row.aliases ?? []), ...(fields.aliases ?? [])])
+  requireValue(aliases.every(alias => typeof alias === 'string'), 'invalid_knowledge_record')
   const decidedIn = unique(fields.decidedIn ?? row.decidedIn ?? [])
   const linkedWorkIds = unique(row.linkedWorkIds ?? [])
   const links = Array.isArray(row.relations) ? row.relations : []
@@ -152,7 +153,7 @@ function evolution() {
  * as current evidence. Rebuild with the source records to query another at.
  */
 export function projectKnowledge({ workspaceId, head, at, projects = [], tools = [], minutes = [],
-  work = [], cards = [], records = [] }) {
+  work = [], cards = [], records = [] }, { secondaryIndexes = true } = {}) {
   requireValue(identifier(workspaceId) && identifier(head), 'invalid_knowledge_snapshot')
   const now = parseStrictInstant(at)
   const byRef = new Map()
@@ -278,18 +279,22 @@ export function projectKnowledge({ workspaceId, head, at, projects = [], tools =
   }
   const candidates = [...byRef.values()]
   for (const row of candidates) {
-    for (const id of row.entityIds) index(byEntity, id, row.ref)
-    for (const alias of [row.ref, row.key, row.title, ...row.aliases]) {
-      const key = aliasKey(alias)
-      if (key) index(byAlias, key, row.ref)
+    // The resident maintains its own query indexes. It still verifies all
+    // relation identifiers before allowing the projection to be published.
+    if (secondaryIndexes) {
+      for (const id of row.entityIds) index(byEntity, id, row.ref)
+      for (const alias of [row.ref, row.key, row.title, ...row.aliases]) {
+        const key = aliasKey(alias)
+        if (key) index(byAlias, key, row.ref)
+      }
     }
     for (const relation of row.relations) {
       requireValue(identifier(relation.type) && identifier(relation.ref), 'invalid_knowledge_relation')
-      index(incoming, relation.ref, row.ref)
+      if (secondaryIndexes) index(incoming, relation.ref, row.ref)
     }
   }
   // Last whole millisecond that can be reused safely, including a strict
   // inclusive last-verified freshness boundary in the legacy reader.
   const expires = nextChange === null ? Infinity : Number((nextChange - 1n) / 1_000_000n)
-  return { workspaceId, head, at, candidates, byRef, byEntity, byAlias, incoming, expires }
+  return { workspaceId, head, at, candidates, byRef, ...(secondaryIndexes && { byEntity, byAlias, incoming }), expires }
 }

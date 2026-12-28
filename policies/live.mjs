@@ -3,7 +3,7 @@ import { snapshot, recheck, verifyReview } from '../engine/library.mjs'
 import { candidateHits, constraints, deliver, nativeRefs } from '../engine/delivery.mjs'
 import { modelInput, ReplayError, requireValue, validatePrediction } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
-import { draftSuggestions } from './advice.mjs'
+import { draftSuggestions, minuteSuggestions } from './advice.mjs'
 import { recallIndex } from '../engine/global-recall.mjs'
 
 function baseline(slot, native) {
@@ -79,8 +79,9 @@ export async function live(library, runtime, options) {
     const decision = mode === 'shadow' ? shadowMode : mode
     const model = runtime.model(slot, decision, { version, scope: library.workspaceId + '/' + library.projectId })
     const predicted = validatePrediction(request, await model.infer(request), model.bundle_id)
-    const selected = slot === 'W' ? selectedRefs(predicted, { limit: 3, selection: 'ranked' }) :
+    let selected = slot === 'W' ? selectedRefs(predicted, { limit: 3, selection: 'ranked' }) :
       selectedRefs(predicted, { selection, limit }).slice(0, Math.max(0, limit - pins.size))
+    if (slot === 'W' && kind === 'minutes') selected = minuteSuggestions(optional, query, selected, predicted)
     trace.model = {
       bundle_id: model.bundle_id, teacher_arm: 'unknown', reason: predicted.reason_code,
       mode: decision, selected, selection: slot === 'R' ? selection : 'ranked',

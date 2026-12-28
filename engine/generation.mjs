@@ -8,6 +8,8 @@ import { governanceDecisions, governanceReview, recallMetadataOnly } from '../.b
 import { listKnowledgeMetadataFast } from '../.baselines/einzbern/dist/build/packages/core/src/knowledge-read.js'
 import { intrinsicScopeMatchesProject } from '../.baselines/einzbern/dist/build/packages/core/src/knowledge-scope.js'
 import { candidateHits, compileConstraints } from './delivery.mjs'
+import { constraintOrder, maintainConstraints } from './constraint-index.mjs'
+import { maintainRecallIndex } from './global-recall.mjs'
 import { projectKnowledge } from './knowledge-view.mjs'
 import { createBodyReader } from './reader-bodies.mjs'
 import { requireValue } from '../runtime/contract.mjs'
@@ -107,7 +109,7 @@ export async function generationSource(binding, device, at, proof) {
     RECALL_INDEXED_WORK_KINDS.includes(item.kind))
   const minutes = minutesView(state, 'all').filter(item => !item.projectId || live.has(item.projectId))
   const view = projectKnowledge({ workspaceId, head: state.headEventHash, at, projects,
-    tools: state.tools ?? [], minutes, work, cards: metadata })
+    tools: state.tools ?? [], minutes, work, cards: metadata }, { secondaryIndexes: false })
   for (const card of metadata) {
     const ref = card.scope === 'user' ? 'user/' + card.id : card.id
     const row = view.byRef.get(ref)
@@ -137,34 +139,56 @@ export async function buildGeneration(binding, device, at, proof) {
 // An authenticated publication is a complete replacement. Reconcile against
 // the previous snapshot by ref, including changes that retain their revision
 // (withdrawal, successor, alias, and validity transitions). No old view mutates.
-export function prepare(data, valid, previous) {
+export function prepare(data, valid, previous, { resident = Boolean(previous) } = {}) {
+  const start = performance.now()
+  requireValue(!previous || previous.workspaceId === data.workspaceId, 'scope_mismatch')
   const byRef = new Map()
   const hits = new Map()
+  const eligible = []
   const delta = { added: 0, updated: 0, removed: 0, reused: 0 }
   const changed = []
+  const retired = []
+  const order = resident && constraintOrder(previous?.constraints)
   const pool = Object.freeze(data.pool.map(candidate => {
     const ref = candidate.ref
     requireValue(!byRef.has(ref), 'ambiguous_ref')
     const old = previous?.byRef.get(ref)
-    if (old && old.revision === candidate.revision && isDeepStrictEqual(old, candidate)) {
+    const reuse = old && old.revision === candidate.revision && isDeepStrictEqual(old, candidate)
+    const row = reuse ? old : Object.freeze(candidate)
+    if (reuse) {
       delta.reused++
-      byRef.set(ref, old)
-      if (previous.hits.has(ref)) hits.set(ref, previous.hits.get(ref))
-      return old
+    } else {
+      if (old) {
+        delta.updated++
+        retired.push(old)
+      } else delta.added++
+      changed.push(row)
     }
-    if (old) delta.updated++
-    else delta.added++
-    changed.push(candidate)
-    if (candidate.status === 'valid') hits.set(ref, null)
-    byRef.set(ref, candidate)
-    return Object.freeze(candidate)
+    if (row.status === 'valid') {
+      hits.set(ref, reuse ? previous.hits.get(ref) : null)
+      eligible.push(row)
+    }
+    if (order) order.observe(row)
+    byRef.set(ref, row)
+    return row
   }))
   delta.removed = (previous?.byRef.size ?? 0) - delta.reused - delta.updated
+  if (delta.removed) {
+    for (const [ref, row] of previous.byRef) if (!byRef.has(ref)) retired.push(row)
+  }
+  const gen = { ...data, pool, eligible: Object.freeze(eligible), byRef, valid, hits, delta }
+  const indexStart = performance.now()
+  delta.reconcileMs = indexStart - start
   for (const [ref, hit] of candidateHits(changed)) hits.set(ref, hit)
-  const eligible = Object.freeze(pool.filter(c => c.status === 'valid'))
-  // Derive successor constraints over the whole new graph. A changed edge
-  // can change the mandatory successor of an otherwise unchanged record.
-  return { ...data, pool, eligible, byRef, valid, hits, delta, constraints: compileConstraints(pool, byRef) }
+  if (resident) {
+    gen.constraints = maintainConstraints(gen, previous, changed, retired, order)
+    maintainRecallIndex(gen, previous, changed, retired)
+    delta.indexMs = performance.now() - indexStart
+  } else {
+    // A one-shot or restored reader can still build from the full snapshot.
+    gen.constraints = compileConstraints(pool, byRef)
+  }
+  return gen
 }
 
 export function publication({ projectId, workspaceId, epoch, expires, pool, coverage, header, targets }) {

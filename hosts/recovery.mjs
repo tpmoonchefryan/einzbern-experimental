@@ -17,6 +17,9 @@ const stages = new Set(['binding', 'inventory', 'request', 'projection', 'publis
 const delays = [25, 75, 200]
 const maxDraftAttempts = 16
 export const draftBudget = 60000
+// A connected publisher gets one ordinary attempt's share of the budget
+// exclusively. The extra attempts for changing snapshots do not apply here.
+export const projectionLease = Math.floor(draftBudget / (delays.length + 1))
 
 export function safeReason(error) {
   const reason = error?.code ?? error?.message
