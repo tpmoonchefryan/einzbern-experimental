@@ -100,13 +100,17 @@ function uncertainRecord(view, id) {
 
 // A textual objection can withhold a current answer. It never creates a
 // native edge. Only inspect live clauses of this projection at this instant.
+function addressedChallenge(row) {
+  return /#D[1-9]/iu.test(row.text) && (unverifiedRelation(row) ||
+    /提出异议|质疑|反对|不再有效|已失效|\b(?:dispute[ds]?|invalid|no longer valid)\b/iu.test(row.text))
+}
+
 function objections(view, row, decision) {
   if (view.header.history) return
   if (!view.objections) {
     view.objections = []
     for (const note of view.byRef.values()) {
-      if (note.kind !== 'minutes' || !/#D[1-9]/iu.test(note.text) ||
-        !unverifiedRelation(note) || stateAt(note, view) !== 'valid') continue
+      if (note.kind !== 'minutes' || !addressedChallenge(note) || stateAt(note, view) !== 'valid') continue
       view.objections.push(note)
     }
   }
@@ -115,6 +119,11 @@ function objections(view, row, decision) {
   const match = new RegExp('(?<![a-z0-9_./#-])(?:' + addresses.map(RegExp.escape).join('|') + ')(?![a-z0-9_#-])', 'iu')
   for (const note of view.objections) {
     if (note.ref === row.ref || note.source.projectId !== row.source.projectId || !match.test(note.text)) continue
+    // A narrow, whole-notice affirmation is not an objection. Additional
+    // clauses (including a subsequent reversal) still require review.
+    const notice = note.text.normalize('NFKC').replace(match, '#').trim()
+    if (/^(?:确认\s*)?#\s*(?:的?决定)?\s*(?:并)?(?:未|没有)(?:被)?撤[回销]\s*[,;]?\s*(?:仍然?|继续)(?:沿用|有效|生效|执行|适用|保持有效)[。.]?$/u.test(notice) ||
+      /^#\s+(?:(?:was|is|has been)\s+not|has not been)\s+(?:withdrawn|revoked)[, ]+(?:and\s+)?(?:remains valid|is still valid|continues in effect)\.?$/iu.test(notice)) continue
     const scope = businessData(note.text).scope
     if (scope && scope !== decision.scope) continue
     if (note.time?.recordedAt && row.time?.recordedAt &&
@@ -208,18 +217,64 @@ function literal(value) {
 // A name and field in different clauses cannot establish ownership. The
 // narrow exception is a directly adjacent field assignment with an explicit
 // possessive subject in the preceding clause and no competing subject.
-const separator = /(?<!\d)[,，]|[,，](?!\d)|、|\b(?:and|but|while|whereas)\b|以及|并且|而且|同时|但是|[且而]|[与和](?=[^，,。；;\s]{1,18}(?:的|是|为|[:：]))/iu
+const separator = /(?<!\d)[,，]|[,，](?!\d)|、|\b(?:and|but|while|whereas)\b|以及|并且|而且|同时|但是|[且而与和]/giu
+const predicate = /(?:是|为|在|设于|位于|[:：=])|\b(?:is|are|uses?|has|have|requires?|serves?|located)\b/iu
+
+function clauses(sentence, object, field) {
+  const spans = []
+  let start = 0
+  for (const { index, 0: token } of sentence.matchAll(separator)) {
+    const end = index + token.length
+    const left = sentence.slice(start,index)
+    const right = sentence.slice(end)
+    const next = right.split(/[,，、]|\b(?:and|while|but|whereas)\b|以及|并且|而且|同时|但是/iu,1)[0].trim()
+    // Compare normalized positions but return only original source slices.
+    const offset = left.normalize('NFKC').length
+    const window = sentence.slice(start).normalize('NFKC')
+    const inside = pattern => {
+      const hit = pattern.exec(window)
+      return hit && hit.index <= offset && offset < hit.index + hit[0].length
+    }
+    if (inside(object) || inside(field)) continue
+    if (!left.trim() && !/^(?:而|但是|并且|同时|but|while|whereas)$/iu.test(token)) continue
+    if (!/[,，]/u.test(token) && left.trim() &&
+      !predicate.test(next) && !missing.test(next) &&
+      !/^[a-z]+\s+\d+\b/iu.test(next)) continue
+    if (left.trim()) spans.push(left)
+    start = end
+  }
+  spans.push(sentence.slice(start))
+  return spans
+}
+
+function mentionOnly(text, object, field) {
+  if (!object.test(text) || !field.test(text)) return false
+  const rest = text.replace(object,'').replace(field,'').trim()
+  if (/撤回|撤销|异议|质疑|作废|失效|更正|不再|改为|冲突|\b(?:withdraw\w*|revok\w*|invalid|dispute\w*)\b/iu.test(rest)) return false
+  if (/[?？]$/u.test(rest) && !/[,;。]/u.test(rest)) return true
+  if (/^(?:的|['’]s)?\s*[。.]?$/iu.test(rest)) return true
+  return /议题|议程|讨论|研讨|提问|请问|待查|\b(?:agenda|discuss\w*|question)\b/iu.test(rest) &&
+    !predicate.test(rest.replace(/(?:议题|议程|agenda|question)\s*[:：]/iu,'')) && !missing.test(rest)
+}
+
 const missing = /无对应|缺少|缺失|空缺|未(?:设置|指定|登记|分配|提供|配置|确定|知|填|记录)|没有|不设|未设|暂无|尚无|无此|不详|不存在|(?:为|是|[:：])\s*无(?:$|[。；])|\b(?:no|none|not|without|missing|unknown|unset|unassigned|unavailable)\b/iu
 const parallel = /分别|各自|\brespectively\b/iu
 
 function fragment(row, object, field) {
   const spans = []
+  let paired = false
+  let mention = false
   let uncertain = false
   for (const sentence of row.text.split(/(?<=[。！？!?;；\n])|(?<=\.)\s+/u)) {
     const normalized = sentence.normalize('NFKC')
     if (!object.test(normalized) || !field.test(normalized)) continue
+    paired = true
     if (parallel.test(normalized)) return { uncertain: true }
-    const pieces = sentence.split(separator)
+    if (mentionOnly(normalized, object, field)) {
+      mention = true
+      continue
+    }
+    const pieces = clauses(sentence, object, field)
     let matched = false
     for (let i = 0; i < pieces.length; i++) {
       const part = pieces[i].trim()
@@ -247,11 +302,11 @@ function fragment(row, object, field) {
     if (!matched) uncertain = true
   }
   if (spans.length > 1) return { conflict: true }
-  if (!spans.length && !uncertain) {
+  if (!paired && !uncertain) {
     const full = row.text.normalize('NFKC')
     uncertain = object.test(full) && field.test(full)
   }
-  return { text: spans[0], uncertain }
+  return { text: spans[0], uncertain, mention }
 }
 
 function lookup(view, target, objects) {
@@ -282,9 +337,13 @@ function lookup(view, target, objects) {
   for (const row of objects.prose) {
     // Addressed amendments are checked against the exact source in terminal.
     // They are not competing assignments in a different project.
-    if (/#D[1-9]/iu.test(row.text) && unverifiedRelation(row)) continue
+    if (addressedChallenge(row)) continue
     const hit = fragment(row, object, field)
-    if (!hit.text && !hit.uncertain && !hit.conflict) continue
+    if (!hit.text && !hit.uncertain && !hit.conflict) {
+      if (hit.mention && !target.scope && applicable(row, target) && stateAt(row, view) === 'valid' &&
+        reason === 'not_found') reason = 'value_unknown'
+      continue
+    }
     if (target.scope || !applicable(row, target)) {
       if (reason === 'not_found') reason = target.scope ? 'not_applicable' : 'project_mismatch'
       continue

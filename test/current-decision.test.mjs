@@ -280,3 +280,35 @@ test('an accompanying prose notice cannot downgrade a native withdrawal', () => 
   }
   assert.equal(ask(project([before,entry(2,notice.decisions[0])]),target).status, 'conflict')
 })
+
+test('literal subjects, attributes and compound values survive coordination intact', () => {
+  for (const [object,field,text] of [
+    ['和平与发展馆','入口','和平与发展馆的入口是西门。'],
+    ['松柏','收发和配送点','松柏的收发和配送点为内港。'],
+    ['Lake and Hill','food and drink','Lake and Hill uses food and drink vendor Pine and Oak.'],
+    ['青石','配色','青石的配色是蓝、白以及金色。'],
+    ['青石','店铺','青石的店铺是 River and Lake。'],
+  ]) {
+    const gen = project([entry(1,text)])
+    assert.equal(ask(gen,{ object, field }).text,text)
+    assert.equal(ask(gen,{ object, field },{budget:3}).status,'withheld')
+  }
+  for (const [text,object,field,expected] of [
+    ['山田的店铺为 Hill and Bay，而石门的店铺为 Pine。','山田','店铺','山田的店铺为 Hill and Bay'],
+    ['Lake uses berth 51 and Pine uses berth 32.','Lake','berth','Lake uses berth 51'],
+    ['白松的入口在东面以及出口在北面。','白松','入口','白松的入口在东面'],
+  ]) assert.equal(ask(project([entry(1,text)]),{object,field}).text,expected)
+})
+
+test('questions and agendas do not supply or displace a value', () => {
+  for (const text of ['下次会议讨论东站的柜。','议题：东站的柜。','东站的柜在哪里？','东站的柜']) {
+    assert.equal(ask(project([chain[0],entry(2,text)]),query).value,'柜1')
+    assert.equal(ask(project([entry(2,text)]),query).text,undefined)
+  }
+  for (const text of [ref(1)+' 并未撤回，继续沿用。',ref(1)+' was not withdrawn and remains valid.']) {
+    assert.equal(ask(project([chain[0],entry(2,text)]),query).value,'柜1')
+  }
+  for (const text of [ref(1)+' 已撤回。',ref(1)+' 未撤回，继续有效，但现已作废。',ref(1)+' 是否撤回？','对 '+ref(1)+' 提出异议。','东站的柜改为甲。']) {
+    assert.equal(ask(project([chain[0],entry(2,text)]),query).status,'conflict')
+  }
+})
