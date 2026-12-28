@@ -191,3 +191,16 @@ test('a relative clause identifying a Spanish anchor is separate from the reques
     await expectEvidence(gen, '¿De qué material es la tarjeta Probe-42?', [], pass)
   }
 })
+
+test('a final particle preserves color evidence, including the original negative statement', async () => {
+  const query = id + ' 屏框是什么颜色？'
+  for (const text of ['屏框是宝石蓝的。', '屏框是浅灰色的。', '屏框呈金色了。', '屏框不是紫色的。']) {
+    const gen = fixture([{ ...probe, text }, west])
+    await expectEvidence(gen, query, [probe.ref], west)
+    assert.equal(gen.byRef.get(probe.ref).text, text)
+  }
+  for (const text of ['屏框是金属的。', '屏框是未知的。', '屏框是蓝的配件。',
+    '屏框是金属的，按钮是紫色的。', '屏框是金属的。按钮是紫色的。']) {
+    await expectEvidence(fixture([{ ...probe, text }, west]), query, [], probe)
+  }
+})

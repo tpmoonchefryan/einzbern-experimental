@@ -51,7 +51,9 @@ function valueSubject(text) {
 
 // A typed value is evidence only in its own clause. In particular the
 // quantity of some cargo does not tell us the limit of a nearby structure.
-const hue = /(?:是|为|為|呈|:)\s*[\p{Script=Han}]{0,4}(?:[红紅橙黄黃绿綠青蓝藍紫黑白灰棕褐粉]色?|[金银銀]色)$/u
+// Keep the particle at the clause boundary. The reference carries the
+// original wording, including negation, rather than an inferred color.
+const hue = /(?:是|为|為|呈|:)\s*[\p{Script=Han}]{0,4}(?:[红紅橙黄黃绿綠青蓝藍紫黑白灰棕褐粉]色?|[金银銀]色)[的了]?$/u
 const mass = /(?<![a-z\d])\d+(?:[.,]\d+)*\s*(?:(?:ton(?:ne)?s?|kilograms?|grams?|pounds?|lbs?|kg|g|oz)\b|吨|噸|公斤|千克)/u
 
 function hasValue(clause, field, requested) {
