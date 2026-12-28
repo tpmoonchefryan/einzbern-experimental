@@ -98,6 +98,31 @@ function uncertainRecord(view, id) {
   return uncertain
 }
 
+// A textual objection can withhold a current answer. It never creates a
+// native edge. Only inspect live clauses of this projection at this instant.
+function objections(view, row, decision) {
+  if (view.header.history) return
+  if (!view.objections) {
+    view.objections = []
+    for (const note of view.byRef.values()) {
+      if (note.kind !== 'minutes' || !/#D[1-9]/iu.test(note.text) ||
+        !unverifiedRelation(note) || stateAt(note, view) !== 'valid') continue
+      view.objections.push(note)
+    }
+  }
+  if (!view.objections.length) return
+  const addresses = [row.ref, ...(decision.externalKey ? [decision.externalKey + '#D' + decision.number] : [])]
+  const match = new RegExp('(?<![a-z0-9_./#-])(?:' + addresses.map(RegExp.escape).join('|') + ')(?![a-z0-9_#-])', 'iu')
+  for (const note of view.objections) {
+    if (note.ref === row.ref || note.source.projectId !== row.source.projectId || !match.test(note.text)) continue
+    const scope = businessData(note.text).scope
+    if (scope && scope !== decision.scope) continue
+    if (note.time?.recordedAt && row.time?.recordedAt &&
+      parseStrictInstant(note.time.recordedAt) < parseStrictInstant(row.time.recordedAt)) continue
+    return note.ref
+  }
+}
+
 function terminal(view, target, ref, path, row) {
   if (!applicable(row, target)) return failure(target, 'project_mismatch', path)
   const decision = decisionView(row, view.header)
@@ -114,6 +139,9 @@ function terminal(view, target, ref, path, row) {
     : decision.fields.length === 1 ? decision.fields[0] : undefined
   if (target.field && !selected) return failure(target, 'field_unknown', path)
   if (selected?.valueState === 'unknown') return failure(target, 'value_unknown', path)
+  const objection = objections(view, row, decision)
+  if (objection) return { ...failure(target, 'conflict', path), reason: 'textual_objection',
+    evidenceRefs: [ref, objection] }
   const status = view.header.history || view.header.asOf ? 'historical' : 'current'
   return { status, reason: view.header.history ? 'exact_history' : view.header.asOf ? 'as_of' : 'valid',
     requestedRef: target.ref ?? null, ref, path, decision, selected }
@@ -152,18 +180,61 @@ function follow(view, target) {
   }
 }
 
-// Resolve a group of object lookups with one pass. Exact refs need no scan.
+// Group field lookups at one head. Only direct literal evidence is eligible.
 // Do not index prose or let a retired clause shadow a later, independent one.
 function byObject(view, targets) {
   const requested = new Map(targets.filter(t => !t.ref).map(t => [t.object, []]))
   if (!requested.size) return requested
+  requested.prose = []
   for (const row of view.byRef.values()) {
     if (row.kind !== 'minutes') continue
     const data = businessData(row.text)
     const group = requested.get(data.object)
     if (group) group.push({ row, data })
+    else if (!data.object && !/^\s*[{[]|(?:^|[;；\n])\s*(?:object|field|value|对象|字段|值)\s*[=:：]/u.test(row.text)) {
+      requested.prose.push(row)
+    }
   }
   return requested
+}
+
+function literal(value) {
+  const part = value.normalize('NFKC')
+  return new RegExp((/^[a-z0-9_]/iu.test(part) ? '(?<![a-z0-9_-])' : '') + RegExp.escape(part) +
+    (/[a-z0-9_ ]$/iu.test(part) ? '(?![a-z0-9_-])' : ''), 'iu')
+}
+
+// Supply one original decision, never an inferred value or an entire record.
+// A retired, uncertain or ambiguous match cannot be rescued by ranking.
+function proseEvidence(view, target, rows) {
+  if (target.scope) return failure(target, 'not_found')
+  const object = literal(target.object)
+  const field = literal(target.field)
+  let found
+  let sentence
+  let otherProject = false
+  for (const row of rows) {
+    const matches = row.text.split(/(?<=[。！？!?;；\n])|(?<=\.)\s+/u).filter(part => {
+      const text = part.normalize('NFKC')
+      return object.test(text) && field.test(text)
+    })
+    if (!matches.length) continue
+    if (!applicable(row, target)) {
+      otherProject = true
+      continue
+    }
+    const state = stateAt(row, view)
+    if (state === 'future' || state === 'expired' || state === 'superseded') continue
+    if (state !== 'valid') return failure(target, state)
+    if (found || matches.length > 1) return failure(target, 'conflict')
+    sentence = matches[0].trim()
+    found = row
+  }
+  if (!found) return failure(target, otherProject ? 'project_mismatch' : 'not_found')
+  const result = terminal(view, { ref: found.ref, projectId: target.projectId }, found.ref, [found.ref], found)
+  if (!result.decision) return result
+  return { ...result, status: 'evidence', reason: 'unstructured_source',
+    selected: { text: sentence, valueState: 'unknown' } }
 }
 
 function lookup(view, target, objects) {
@@ -172,8 +243,11 @@ function lookup(view, target, objects) {
   let active
   let reason = 'not_found'
   for (const { row, data } of objects.get(target.object)) {
-    if (!applicable(row, target) || target.scope && target.scope !== data.scope ||
-      !data.fields.some(item => item.field === target.field)) continue
+    if (!data.fields.some(item => item.field === target.field)) continue
+    if (!applicable(row, target) || target.scope && target.scope !== data.scope) {
+      if (reason === 'not_found') reason = 'not_applicable'
+      continue
+    }
     const state = stateAt(row, view)
     if (state === 'future' || state === 'expired' || state === 'superseded') continue
     if (state === 'withdrawn' || state === 'obsolete') {
@@ -184,7 +258,7 @@ function lookup(view, target, objects) {
     if (active) return failure(target, 'conflict')
     active = row
   }
-  if (!active) return failure(target, reason)
+  if (!active) return reason === 'not_found' ? proseEvidence(view, target, objects.prose) : failure(target, reason)
   return terminal(view, target, active.ref, [active.ref], active)
 }
 
@@ -225,7 +299,8 @@ export function deliverDecisions(gen, inputs, options = {}) {
   const results = targets.map(target => {
     const result = lookup(view, target, objects)
     const { requestedRef, reason, status } = result
-    if (!result.decision) return { requestedRef, status, reason }
+    if (!result.decision) return { requestedRef, status, reason,
+      ...(result.evidenceRefs && { evidenceRefs: result.evidenceRefs }) }
     const record = payload(result)
     const line = JSON.stringify(record)
     if (delivered.has(line)) return { requestedRef, reason, ...record }

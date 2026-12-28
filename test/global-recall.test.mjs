@@ -213,3 +213,13 @@ test('a unique entity can supply independent evidence without changing the worke
   assert.equal(absent.trace.model.selection, 'entity_not_found')
   assert.equal(absent.trace.model.ranked[0].ref, competing.ref)
 })
+
+test('distinct fields of one object share a name without merging independent records', () => {
+  const minutes = [{ id:'minutes:one', projectId:origin, title:'Nightjar', decisions:[
+    'object=Nightjar;field=berth;value=P6','object=Nightjar;field=colour;value=jade'] }]
+  const search = rows => createRecallIndex(projectKnowledge({ workspaceId, head, at, minutes:rows }))
+    .search({ query:'Nightjar berth', limit:8, budget:1600 })
+  assert.equal(search(minutes).ambiguity, undefined)
+  assert.equal(search([...minutes, { ...minutes[0], id:'minutes:two' }]).ambiguity, 'name_ambiguous')
+  assert.equal(search([{ ...minutes[0], decisions:Array(2).fill(minutes[0].decisions[0]) }]).ambiguity, 'name_ambiguous')
+})

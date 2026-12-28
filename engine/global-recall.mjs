@@ -4,6 +4,29 @@ import { resolveEntityTarget } from './entity-target.mjs'
 import { Postings } from './index-table.mjs'
 import { requireValue } from '../runtime/contract.mjs'
 
+import { businessData } from './current-view.mjs'
+
+// A single record can describe distinct fields of one named object. Do not
+// merge identical titles across records, competing values or opaque clauses.
+function siblingFields(refs, byRef) {
+  const fields = new Set()
+  let identity
+  for (const ref of refs) {
+    const row = byRef.get(ref)
+    if (row.kind !== 'minutes' || !/#D[1-9]\d*$/u.test(ref)) return false
+    const data = businessData(row.text)
+    if (!data.object || !data.fields.length) return false
+    const key = JSON.stringify([ref.slice(0, ref.lastIndexOf('#')), row.source?.projectId, data.object, data.scope])
+    if (identity && identity !== key) return false
+    identity = key
+    for (const { field } of data.fields) {
+      if (fields.has(field)) return false
+      fields.add(field)
+    }
+  }
+  return fields.size > 1
+}
+
 const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
 const generic = new Set(['what', 'which', 'how', 'when', 'does', 'with', 'from', 'use', 'the', 'this',
   'is', 'was', 'it', 'its', 'of', 'to', 'in', 'on', 'at', 'as', 'by', 'an', 'or', 'do', 'me', 'your',
@@ -267,7 +290,7 @@ function bindIndex({ pool, byRef, hits, constraints }, mode, tables) {
       return
     }
     if (pinned) return
-    if (!hard.pins.length && aliases.get(text)?.length > 1) return ambiguous([...aliases.get(text)])
+    if (!hard.pins.length && aliases.get(text)?.length > 1 && !siblingFields(aliases.get(text), byRef)) return ambiguous([...aliases.get(text)])
     if (code && !declared) {
       const mentions = lexical.get(code)
       if (!mentions) return { reason: 'entity_not_found', selected: [], considered: [] }
@@ -293,7 +316,10 @@ function bindIndex({ pool, byRef, hits, constraints }, mode, tables) {
       if (matching.length === 1) return { selected: matching, reason: 'name_qualified', considered: refs }
     }
     if (!matching.length) return conflict(refs)
-    if (matching.length > 1) return ambiguous(matching)
+    if (matching.length > 1) {
+      if (!siblingFields(matching, byRef)) return ambiguous(matching)
+      return
+    }
     if (projects.size && !related.test(text)) return { selected: matching, reason: 'project_qualified', considered: refs }
   }
 

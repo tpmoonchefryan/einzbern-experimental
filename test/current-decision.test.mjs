@@ -181,3 +181,39 @@ test('literal candidate coverage is distinct from business value delivery', asyn
   assert.equal(arms.fusion.refs.length, 0)
   assert.equal(arms.supplement.refs.length, 2)
 })
+
+test('specific prose objections veto only the addressed current decision at the applicable head', () => {
+  const first = entry(1, '', { externalKey:'GATE-42', decisions:[
+    'object=东站;field=柜;value=8', 'object=东站;field=灯;value=绿'] })
+  const note = entry(2, 'GATE-42#D1 东站的柜已撤回，无后继。')
+  const gen = project([first, note])
+  for (const input of [ref(1), query]) {
+    assert.equal(ask(project([first]), input).value, '8')
+    const block = ask(gen, input)
+    assert.equal(block.status, 'conflict')
+    assert.deepEqual(block.evidenceRefs, [ref(1), ref(2)])
+    assert.equal(block.value, undefined)
+    assert.equal(ask(gen, input, { asOf:time(1) }).value, '8')
+  }
+  assert.equal(ask(gen, ref(1), { history:true }).value, '8')
+  assert.equal(ask(gen, { object:'东站', field:'灯' }).value, '绿')
+  for (const other of [{ ...note, projectId:'project:b' }, entry(2, 'GATE-42#D10 已撤回'),
+    entry(2, '撤回方案待讨论'), entry(2, 'BIG-GATE-42#D1 已撤回')]) {
+    assert.equal(ask(project([first, other]), query).value, '8')
+  }
+})
+
+test('plain evidence is one sentence, never a guessed field or a rescue for a retired clause', () => {
+  const first = entry(1, '东站的柜在南门。西侧售票处在维修。')
+  const gen = project([first])
+  const answer = ask(gen, query)
+  assert.equal(answer.status, 'evidence')
+  assert.equal(answer.text, '东站的柜在南门。')
+  assert.equal(answer.value, undefined)
+  assert.equal(ask(gen, query, { budget:1 }).status, 'withheld')
+  assert.equal(ask(gen, { ...query, field:'车次' }).reason, 'not_found')
+  assert.equal(ask(gen, { ...query, projectId:'project:b' }).reason, 'project_mismatch')
+  assert.equal(ask(project([first,entry(2,'东站的柜在北门。')]), query).status, 'conflict')
+  const withdrawn = entry(3, '撤回', { declarations:{ withdraws:[ref(1)] } })
+  assert.equal(ask(project([first,withdrawn]), query).status, 'withdrawn')
+})
