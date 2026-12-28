@@ -270,3 +270,13 @@ test('parallel claims are not a shared bag of object names, fields and values', 
     }
   }
 })
+
+test('an accompanying prose notice cannot downgrade a native withdrawal', () => {
+  const before = entry(1, 'object=Aster;field=gate;value=A7')
+  const notice = entry(2, 'Withdraw Aster gate.', { declarations:{ withdraws:[ref(1)] } })
+  const target = { object:'Aster', field:'gate' }
+  for (const rows of [[before,notice], [notice,before]]) {
+    assert.equal(ask(project(rows),target).status, 'withdrawn')
+  }
+  assert.equal(ask(project([before,entry(2,notice.decisions[0])]),target).status, 'conflict')
+})

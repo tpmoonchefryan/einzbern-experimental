@@ -306,6 +306,10 @@ function lookup(view, target, objects) {
     active = row
     evidence = hit.text
   }
+  // A free-text notice does not replace an authoritative withdrawal.
+  if (reason === 'withdrawn' && (!active || evidence && unverifiedRelation(active))) {
+    return failure(target, reason)
+  }
   if (uncertain) return failure(target, 'uncertain_attribution')
   if (!active) return failure(target, reason)
   if (!evidence) return terminal(view, target, active.ref, [active.ref], active)
