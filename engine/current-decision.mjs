@@ -75,6 +75,11 @@ function applicable(row, target) {
   return !target.projectId || row.source?.projectId === target.projectId || row.projectIds?.includes(target.projectId)
 }
 
+function affirmation(notice) {
+  return /^(?:确认\s*)?#\s*(?:的?决定)?\s*(?:并)?(?:未|没有)(?:被)?撤[回销]\s*[,;]?\s*(?:仍然?|继续)(?:沿用|有效|生效|执行|适用|保持有效)[。.]?$/u.test(notice) ||
+    /^#\s+(?:(?:was|is|has been)\s+not|has not been)\s+(?:withdrawn|revoked)[, ]+(?:and\s+)?(?:remains valid|is still valid|continues in effect)\.?$/iu.test(notice)
+}
+
 // An opaque clause and a sibling's prose-only correction cannot safely be
 // ordered. A veto is not a successor edge. Never infer the new value here.
 function uncertainRecord(view, id) {
@@ -89,6 +94,10 @@ function uncertainRecord(view, id) {
     if (!ref.startsWith(prefix)) continue
     const row = view.byRef.get(ref)
     if (!row) break
+    // A standalone notice with a single explicit address is checked by
+    // objections() for that address. It cannot refer implicitly to siblings.
+    const notice = row.text.normalize('NFKC').trim().replace(/(?:minutes:)?[\w.-]+#D[1-9]\d*/iu, '#')
+    if (affirmation(notice) || /^#\s*(?:(?:已|已经)?撤[回销]|(?:was |is )?(?:withdrawn|revoked))[。.]?$/iu.test(notice)) continue
     if (unverifiedRelation(row) && stateAt(row, view) === 'valid') {
       uncertain = true
       break
@@ -122,8 +131,7 @@ function objections(view, row, decision) {
     // A narrow, whole-notice affirmation is not an objection. Additional
     // clauses (including a subsequent reversal) still require review.
     const notice = note.text.normalize('NFKC').replace(match, '#').trim()
-    if (/^(?:确认\s*)?#\s*(?:的?决定)?\s*(?:并)?(?:未|没有)(?:被)?撤[回销]\s*[,;]?\s*(?:仍然?|继续)(?:沿用|有效|生效|执行|适用|保持有效)[。.]?$/u.test(notice) ||
-      /^#\s+(?:(?:was|is|has been)\s+not|has not been)\s+(?:withdrawn|revoked)[, ]+(?:and\s+)?(?:remains valid|is still valid|continues in effect)\.?$/iu.test(notice)) continue
+    if (affirmation(notice)) continue
     const scope = businessData(note.text).scope
     if (scope && scope !== decision.scope) continue
     if (note.time?.recordedAt && row.time?.recordedAt &&

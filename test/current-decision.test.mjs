@@ -312,3 +312,13 @@ test('questions and agendas do not supply or displace a value', () => {
     assert.equal(ask(project([chain[0],entry(2,text)]),query).status,'conflict')
   }
 })
+
+test('standalone addressed notices do not poison neighboring prose in the same record', () => {
+  const text = '东站的柜在南门。'
+  const rows = [entry(1, '', { decisions:[text, 'minutes:m2#D1 已撤回。', 'minutes:m3#D1 并未撤回，继续沿用。'] }),
+    entry(2,'object=北站;field=柜;value=C'), entry(3,'object=南站;field=柜;value=D')]
+  assert.equal(ask(project(rows),query).text,text)
+  assert.equal(ask(project(rows),{ object:'南站', field:'柜' }).value,'D')
+  const same = entry(1,'',{ decisions:[text, 'minutes:m1#D1 已撤回。'] })
+  assert.equal(ask(project([same]),query).reason,'textual_objection')
+})
