@@ -34,7 +34,7 @@ sessions = {}
 models = {}
 histories = {}
 prepared = {}
-Projection = namedtuple("Projection", "candidates docs lexical semantic fragments")
+Projection = namedtuple("Projection", "candidates docs lexical semantic fragments slot stamp", defaults=("R", None))
 
 
 def advice_gelu(x):
@@ -214,6 +214,29 @@ class DocumentIndex:
         self.stage = "ranking"
         return result, len(missing)
 
+    def projected_matrix(self, model, candidates, scope, previous, remap):
+        if not candidates:
+            return np.empty((0, 384), dtype=np.float32), 0, None
+        # External commits (including damage/repair) force the normal digest
+        # and finite checks. Use the version from *before* the read so a
+        # concurrent commit cannot certify vectors read before that commit.
+        self.stage = "index_read"
+        db = self.db
+        version = db.execute("PRAGMA data_version").fetchone()[0]
+        stamp = (db, model.index_id, version, db.total_changes)
+        if previous is None or previous.stamp != stamp:
+            docs, encoded = self.matrix(model, candidates, scope)
+        else:
+            reused = np.flatnonzero(remap >= 0)
+            new = np.ones(len(candidates), dtype=bool)
+            new[remap[reused]] = False
+            additions = [candidates[i] for i in np.flatnonzero(new)]
+            vectors, encoded = self.matrix(model, additions, scope)
+            docs = np.empty((len(candidates), 384), dtype=np.float32)
+            docs[remap[reused]] = previous.docs[reused]
+            docs[new] = vectors
+        return docs, encoded, (db, model.index_id, version, db.total_changes)
+
 
 class Retriever:
     def __init__(self, profile, revision):
@@ -241,27 +264,49 @@ class Retriever:
             self.length, hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
             "status-320-v1"]).encode()).hexdigest()
 
-    def rank(self, req, index, mode, scope, generation=None, skip=()):
+    def project(self, req, index, mode, scope, previous):
+        candidates = req["candidates"]
+        # Only exact rows in the newly authorized pool may reuse work. A
+        # revision alone does not bind status or content. Never carry over
+        # cached comparison evidence, fragments or candidate lists.
+        remap = None
+        if previous is not None:
+            current = {row["ref"]: i for i, row in enumerate(candidates)}
+            remap = np.full(len(previous.candidates), -1, dtype=np.intp)
+            for old, row in enumerate(previous.candidates):
+                i = current.get(row["ref"])
+                if i is not None and candidates[i] == row:
+                    remap[old] = i
+        docs, encoded, stamp = index.projected_matrix(self, candidates, scope, previous, remap)
+        if self.document != self.query:
+            sessions.pop(self.document, None)
+        lexical = None
+        if mode in ("assisted", "fusion"):
+            lexical = cpu.LexicalIndex(candidates, previous.lexical if previous else None, remap)
+        fragments = (semantic.CandidateFragments() if mode == "fusion" and req["slot"] == "R"
+                     and 2 <= len(candidates) <= 64 else None)
+        return Projection(candidates, docs, lexical, {}, fragments, req["slot"], stamp), encoded
+
+    def rank(self, req, index, mode, scope, generation=None, skip=(), retain=None):
         encoded = 0
         lexical_index = include = None
         if generation:
             # A generation can be named only on the private parent/worker pipe.
             key = (self.profile, scope, generation, mode)
             if "candidates" in req:
-                candidates = req["candidates"]
-                docs, encoded = index.matrix(self, candidates, scope)
-                if self.document != self.query:
-                    sessions.pop(self.document, None)
-                # One projection per profile, mirroring the parent. Keep both W
-                # indexes across alternating card and minute requests.
-                for previous in list(prepared):
-                    if previous[0] == self.profile:
-                        del prepared[previous]
-                lexical_index = cpu.LexicalIndex(candidates) if mode in ("assisted", "fusion") else None
-                fragments = (semantic.CandidateFragments() if mode == "fusion" and req["slot"] == "R"
-                             and 2 <= len(candidates) <= 64 else None)
-                prepared[key] = Projection(candidates, docs, lexical_index, {}, fragments)
-            candidates, docs, lexical_index, semantic_cache, fragments = prepared[key]
+                prior = prepared.get((self.profile, scope, retain, mode))
+                if prior and prior.slot != req["slot"]:
+                    prior = None
+                prepared[key], encoded = self.project(req, index, mode, scope, prior)
+            projection = prepared[key]
+            if projection.slot != req["slot"]:
+                raise ValueError("invalid projection")
+            # Mirror the parent's two entries, even on a cache hit.
+            for old in list(prepared):
+                if old[0] == self.profile and old != key and old[2] != retain:
+                    del prepared[old]
+            candidates, docs, lexical_index = projection.candidates, projection.docs, projection.lexical
+            semantic_cache, fragments = projection.semantic, projection.fragments
             if skip:
                 omitted = set(skip)
                 include = [i for i, row in enumerate(candidates) if row["ref"] not in omitted]
@@ -437,7 +482,7 @@ def respond(msg, index):
             models[profile] = Retriever(profile, msg["revision"])
         index.stage = "ranking"
         result = models[profile].rank(req, index, msg["mode"], msg["scope"],
-                                      msg.get("generation"), msg.get("skip", []))
+                                      msg.get("generation"), msg.get("skip", []), msg.get("retain"))
     reason = "ABSTAIN" if result["abstain"] else "RANKED"
     if result.get("unsupported"):
         reason = "NO_TERM_SUPPORT"

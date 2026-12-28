@@ -50,8 +50,8 @@ export class Resident {
   #verified = new Set()
   #tail = Promise.resolve()
   #closed = false
-  // The writer alternates minutes and cards. Retain one immutable projection
-  // per model profile, never a draft or a prior prediction.
+  // Two recent immutable pools per profile allow alternating role views.
+  // Keep neither the query nor the previous prediction.
   #prepared = new Map()
   #readPolicy
   #adviceOnly
@@ -113,10 +113,12 @@ export class Resident {
       // Check after queueing. Never spend CPU on a draft for a generation
       // already replaced or a caller that left while waiting for this pipe.
       execution?.check?.()
-      const old = this.#prepared.get(profile)
-      const hit = old?.candidates === candidates && old.scope === scope && old.slot === slot && old.mode === mode
+      const recent = this.#prepared.get(profile) ?? []
+      const hit = recent.find(entry => entry.candidates === candidates && entry.scope === scope &&
+        entry.slot === slot && entry.mode === mode)
+      const keep = recent.find(entry => entry !== hit)
       if (timing) timing.poolHit = Boolean(hit)
-      const generation = hit ? old.generation : randomUUID()
+      const generation = hit?.generation ?? randomUUID()
       const row = { slot, trace_id: traceId, input_text: query, as_of: at }
       const request = hit ? row : modelInput({ ...row, candidates })
       // Internal only. A fragment must occur verbatim in the actual request.
@@ -134,7 +136,7 @@ export class Resident {
       }
       this.#prepared.delete(profile)
       const result = await this.#send({ id: randomUUID(), revision: this.#revision(slot, profile), profile,
-        bundle, request, scope, mode, generation, skip })
+        bundle, request, scope, mode, generation, skip, retain: keep?.generation })
       const omit = new Set(skip)
       const pool = skip.length ? candidates.filter(c => !omit.has(c.ref)) : candidates
       if (pool.length) {
@@ -148,7 +150,8 @@ export class Resident {
         delete result.scores
       }
       const validated = validatePrediction({ ...row, candidates: pool, compare_groups: compare }, result, bundle)
-      this.#prepared.set(profile, { slot, scope, candidates, generation, mode })
+      const current = hit ?? { slot, scope, candidates, generation, mode }
+      this.#prepared.set(profile, keep ? [current, keep] : [current])
       return validated
     }
     const result = this.#tail.then(call)
@@ -169,11 +172,11 @@ export class Resident {
         'invalid_request')
       // Another request may have replaced the prepared pool while this
       // comparison was queued. In that case compute it without reusing data.
-      const active = this.#prepared.get('frozen')
-      const same = context && active?.slot === 'R' && active.mode === 'fusion' &&
-        active.candidates === context.pool && active.scope === context.scope
+      const active = context && this.#prepared.get('frozen')?.find(entry =>
+        entry.slot === 'R' && entry.mode === 'fusion' &&
+        entry.candidates === context.pool && entry.scope === context.scope)
       const proof = await this.#send({ id:randomUUID(), profile:'frozen', mode:'comparison_evidence',
-        ...(same && { scope:active.scope, generation:active.generation }),
+        ...(active && { scope:active.scope, generation:active.generation }),
         request:{ slot:'R', subject, heading, alternatives, minimum_lead:minimumLead } })
       execution?.check?.()
       return validateComparison(proof, alternatives.length)

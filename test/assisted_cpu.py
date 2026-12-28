@@ -17,6 +17,74 @@ spec.loader.exec_module(cpu)
 
 
 class AssistedScores(unittest.TestCase):
+    def test_prepared_views_keep_exact_rows_and_recheck_external_damage(self):
+        spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        model = worker.Retriever.__new__(worker.Retriever)
+        vars(model).update(profile="frozen", index_id="test", query=None, document=None,
+                           tokenizer=None, doc_prefix="passage: ", query_prefix="query: ", head=None, length=320)
+        worker.models["frozen"] = model
+        worker.session = lambda _: None
+
+        def encode(_session, _tokenizer, texts, _limit):
+            vectors = [np.frombuffer(sha256(t.encode()).digest() * 12, dtype=np.uint8) for t in texts]
+            return np.array(vectors, dtype=np.float32)
+
+        worker.cpu.encode_onnx = encode
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        db = Path(root.name) / "vectors.sqlite"
+        cache = worker.DocumentIndex(db)
+        self.addCleanup(lambda: cache.db.close())
+        matrix = cache.matrix
+        lookups = []
+
+        def observed(model, candidates, scope):
+            lookups.append([c["ref"] for c in candidates])
+            return matrix(model, candidates, scope)
+
+        cache.matrix = observed
+
+        def request(generation, retain, rows=None, scope="one", slot="W"):
+            req = dict(slot=slot, input_text="private transfer", trace_id="test")
+            if rows is not None:
+                req["candidates"] = rows
+            return worker.respond(dict(profile="frozen", mode="fusion", scope=scope, generation=generation,
+                                       retain=retain, request=req, bundle="test"), cache)
+
+        rows = [dict(ref=str(i), text=f"public entry {i}", revision="1", status="valid") for i in range(20)]
+        rows.append(dict(ref="role", text="private transfer", revision="1", status="valid"))
+        self.assertEqual(request("a", None, rows)["matched_refs"], ["role"])
+        changed = [dict(rows[0], revision="2"), dict(rows[1], text="changed"), dict(rows[2], status="obsolete"),
+                   dict(ref="extra", text="other", revision="1", status="valid"), *reversed(rows[3:-1])]
+        other = request("b", "a", changed)
+        self.assertEqual(lookups[-1], ["0", "1", "2", "extra"])
+        self.assertEqual(other["encoded"], 4)
+        self.assertEqual(other["matched_refs"], [])
+        prior = worker.prepared["frozen", "one", "a", "fusion"]
+        current = worker.prepared["frozen", "one", "b", "fusion"]
+        self.assertIsNot(prior.semantic, current.semantic)
+        np.testing.assert_array_equal(current.docs, matrix(model, changed, "one")[0])
+        self.assertEqual(request("a", "b")["matched_refs"], ["role"])
+        self.assertEqual(request("b", "a")["matched_refs"], [])
+        self.assertEqual(len(lookups), 2)
+        with self.assertRaises(ValueError):
+            request("b", "a", slot="R")
+        with self.assertRaises(KeyError):
+            request("b", "a", scope="two")
+        self.assertEqual(request("c", "b", changed, "two")["encoded"], len(changed))
+        self.assertEqual(len(worker.prepared), 2)
+        with self.assertRaises(KeyError):
+            request("a", "c")
+        writer = sqlite3.connect(db)
+        self.addCleanup(writer.close)
+        with writer:
+            writer.execute("UPDATE embeddings SET digest=zeroblob(32)")
+        with self.assertRaisesRegex(ValueError, "damaged_vector"):
+            request("d", "c", changed, "two")
+        self.assertEqual(len(worker.prepared), 2)
+
     def test_shared_vector_cache_is_bounded_and_rebuilds_only_misses(self):
         spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
         worker = importlib.util.module_from_spec(spec)
@@ -505,6 +573,34 @@ class AssistedScores(unittest.TestCase):
         self.assertEqual(index.matches(query, [0, 24]), [0, 24])
         self.assertEqual(index.matches(query, [0, 24], discount_common=True), [24])
         self.assertEqual(index.matches("ordinary system report", [0], discount_common=True), [0])
+
+    def test_incremental_postings_match_a_rebuild_after_visibility_changes_and_pins(self):
+        rows = [{"text": f"ordinary report 工具 repo/path section-{i}"} for i in range(32)]
+        rows.append({"text": "private role 维护"})
+        old = cpu.LexicalIndex(rows)
+        for i in range(12):
+            before = {row["text"]: j for j, row in enumerate(rows)}
+            rows = [*reversed(rows[:-1]), {"text": f"other role 维护 item-{i}"}]
+            rows[i] = {"text": f"changed 工具 repo/path example-{i}"}
+            remap = np.full(len(before), -1, dtype=np.intp)
+            for j, row in enumerate(rows):
+                if row["text"] in before:
+                    remap[before[row["text"]]] = j
+            index = cpu.LexicalIndex(rows, old, remap)
+            rebuilt = cpu.LexicalIndex(rows)
+            self.assertLessEqual(len(index.parts), 4)
+            self.assertLessEqual(sum(len(ids) for _, ids in index.parts), 2 * len(rows))
+            self.assertIs(index.parts[0][0], old.parts[0][0])
+            for query in ["private", "role 维护", "ordinary changed 工具 repo/path", f"example-{i} 工具", "report"]:
+                for keep in (None, [16, 0, 1], [len(rows) - 1], []):
+                    scores, symbols, supported = index.score(query, keep)
+                    want, overlap, valid = rebuilt.score(query, keep)
+                    np.testing.assert_array_equal(scores, want)
+                    np.testing.assert_array_equal(symbols, overlap)
+                    self.assertEqual(supported, valid)
+                self.assertEqual(index.matches(query, range(len(rows)), discount_common=True),
+                                 rebuilt.matches(query, range(len(rows)), discount_common=True))
+            old = index
 
     def test_index_matches_reference_after_exclusions(self):
         candidates = [{"text": text} for text in (

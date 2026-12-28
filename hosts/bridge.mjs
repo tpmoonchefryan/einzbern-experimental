@@ -120,7 +120,12 @@ async function requestOnce(request, resolveCurrent, allowNative, control, retain
   const { cwd, workspace, ...fields } = request
   const meta = { ...fields, project: binding.entry.projectId, workspaceId: binding.libraryId, epoch: proof.key }
   if (request.slot === 'W' && control.stale && control.stale !== proof.key) meta.stale = control.stale
-  if (request.slot === 'R') meta.followIndex = control.followIndex === true
+  if (request.slot === 'R') {
+    meta.followIndex = control.followIndex === true
+    // Only on the last otherwise-native attempt. Earlier attempts keep
+    // their existing index deadlines and retry behavior.
+    if (allowNative && !control.retryable(Error('index_building'))) meta.nativeOnPending = true
+  }
   if (!consent(directory)) delete meta.session
   if (['R', 'W', 'warm', 'read'].includes(request.slot) && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
   // A cold service now validates the library before its first R/read frame.

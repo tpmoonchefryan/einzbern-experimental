@@ -179,3 +179,20 @@ test('decision warning is a separate reminder on a verified empty result, never 
     }
   } finally { dir.remove() }
 })
+
+test('warm waits for verified source readiness even when all model indexes are ready', async () => {
+  const calls = []
+  const result = await warmIndex((start, control) => {
+    control.checkScope(bind, proof)
+    calls.push(start)
+    const reply = index('A')
+    return { ...reply, response: { ...reply.response, sourceReady: !start } }
+  }, true, instant)
+  assert.deepEqual(calls, [true, false])
+  assert.equal(result.response.sourceReady, true)
+  await assert.rejects(warmIndex((start, control) => {
+    control.checkScope(bind, proof)
+    const reply = index('A')
+    return { ...reply, response: { ...reply.response, sourceReady: 'pending' } }
+  }, true, instant), /invalid_warm/)
+})

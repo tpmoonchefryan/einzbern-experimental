@@ -116,27 +116,63 @@ def assisted_scores(frozen, learned, lexical, symbols):
     return fusion_scores(frozen, lexical, symbols) + 0.5 * reciprocal(learned)
 
 
-class LexicalIndex:
-    """Inverted lists for one private generation. Never mix projections or persist terms."""
+class _Postings:
+    """Immutable local row numbers, with no links to prior views or queries."""
 
-    def __init__(self, candidates):
-        self.size = len(candidates)
-        self.rows = candidates
+    def __init__(self, candidates, positions, symbol_sizes):
         terms, symbols = {}, {}
-        symbol_sizes = np.zeros(self.size)
-        for i, c in enumerate(candidates):
+        for i, pos in enumerate(positions):
+            c = candidates[pos]
             for word, tf in Counter(tokenize_bilingual(c["text"])).items():
                 terms.setdefault(word, []).append((i, min(tf, 3)))
             names = extract_symbols(c["text"])
-            symbol_sizes[i] = len(names)
+            symbol_sizes[pos] = len(names)
             for name in names:
                 symbols.setdefault(name, []).append(i)
         self.symbols = symbols
-        self.symbol_sizes = symbol_sizes
         self.terms = {}
         for word, hits in terms.items():
             indices, frequency = zip(*hits)
             self.terms[word] = (np.array(indices, dtype=np.intp), np.array(frequency, dtype=np.int8))
+
+
+class LexicalIndex:
+    """Map postings to one private projection before any counting or scoring."""
+
+    def __init__(self, candidates, previous=None, remap=None):
+        self.size = len(candidates)
+        self.rows = candidates
+        self.symbol_sizes = np.zeros(self.size)
+        self.parts = []
+        new = np.ones(self.size, dtype=bool)
+        if previous is not None:
+            # Keep at most three dense blocks plus one fresh block. Rebuild
+            # sparse blocks so even long update histories retain at most
+            # twice the current row count, without a chain of parents.
+            largest = sorted(previous.parts, key=lambda part: len(part[1]), reverse=True)
+            for postings, old in largest[:3]:
+                positions = np.full(len(old), -1, dtype=np.intp)
+                visible = old >= 0
+                positions[visible] = remap[old[visible]]
+                kept = positions >= 0
+                if 2 * np.count_nonzero(kept) < len(old):
+                    continue
+                new[positions[kept]] = False
+                self.symbol_sizes[positions[kept]] = previous.symbol_sizes[old[kept]]
+                self.parts.append((postings, positions))
+        additions = np.flatnonzero(new)
+        if len(additions):
+            self.parts.append((_Postings(candidates, additions, self.symbol_sizes), additions))
+
+    def _hits(self, word):
+        for postings, positions in self.parts:
+            hits = postings.terms.get(word)
+            if hits is None:
+                continue
+            indices, frequency = hits
+            mapped = positions[indices]
+            kept = mapped >= 0
+            yield mapped[kept], frequency[kept]
 
     def matches(self, text, candidates, *, discount_common=False):
         words = {w for w in tokenize_bilingual(text) if len(w) >= 2} - FUNCTION_WORDS
@@ -152,7 +188,8 @@ class LexicalIndex:
             if not discount_common or len(overlap) * 2 >= len(words):
                 return True
             # Widely repeated boilerplate alone cannot establish support in a large pool.
-            return sum(len(self.terms[t][0]) * 5 < self.size for t in overlap) >= threshold
+            counts = (sum(len(ids) for ids, _ in self._hits(t)) for t in overlap)
+            return sum(count * 5 < self.size for count in counts) >= threshold
 
         return [i for i in candidates if enough(i)]
 
@@ -167,20 +204,22 @@ class LexicalIndex:
         raw = np.zeros(self.size)
         supported = False
         for word in dict.fromkeys(tokenize_bilingual(text)):
-            hits = self.terms.get(word)
-            if hits is None:
+            hits = list(self._hits(word))
+            df = sum(len(ids) if keep is None else np.count_nonzero(keep[ids]) for ids, _ in hits)
+            if not df:
                 continue
-            indices, frequency = hits
-            df = len(indices) if keep is None else np.count_nonzero(keep[indices])
-            if len(word) >= 2 and df > 0:
+            if len(word) >= 2:
                 supported = True
             idf = math.log(1.0 + (count - df + 0.5) / (df + 0.5))
-            raw[indices] += idf * frequency * (1.5 if len(word) >= 2 else 0.4)
+            for indices, frequency in hits:
+                raw[indices] += idf * frequency * (1.5 if len(word) >= 2 else 0.4)
         names = extract_symbols(text)
         overlap = np.zeros(self.size)
         for name in names:
-            if name in self.symbols:
-                overlap[self.symbols[name]] += 1
+            for postings, positions in self.parts:
+                if name in postings.symbols:
+                    mapped = positions[postings.symbols[name]]
+                    overlap[mapped[mapped >= 0]] += 1
         mask = overlap > 0
         overlap[mask] /= np.sqrt(len(names) * self.symbol_sizes[mask])
         if include is not None:

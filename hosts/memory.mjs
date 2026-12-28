@@ -162,6 +162,9 @@ async function handle(req, socket) {
   if (req.slot === 'warm') {
     requireValue(req.host === 'cli', 'invalid_request')
     const gen = req.projection ? await projects.resolve(req, libraryPath) : projects.lookup(req, libraryPath)
+    // A client publication contains only the visible pool. Build the resident
+    // authority once, without making the socket carry the underlying records.
+    if (req.start) projects.prepare(req, libraryPath).catch(failure)
     if (req.wait === true) writers.retain()
     const initial = gen.index.state()
     for (const kind of ['R', 'minutes', 'card']) {
@@ -173,7 +176,7 @@ async function handle(req, socket) {
     }
     const indexes = gen.index.state()
     return { epoch: gen.epoch, response: { version: gen.header.version, head: gen.header.headEventHash,
-      indexes, indexErrors: gen.index.failures(),
+      indexes, sourceReady: projects.ready(req, libraryPath), indexErrors: gen.index.failures(),
       ...(req.profile === true && { indexStages: gen.index.stages() }),
       indexReady: Object.values(indexes).every(state => state === 'ready') } }
   }
@@ -204,6 +207,7 @@ async function handle(req, socket) {
   // lookup rechecks the exact epoch and expiry and requests a rebuild on miss.
   const gen = req.slot === 'R' || req.projection
     ? await projects.resolve(req, libraryPath) : projects.lookup(req, libraryPath)
+  if (req.slot === 'R' || req.projection) projects.prepare(req, libraryPath).catch(failure)
   const at = req.at || new Date().toISOString()
   const limit = req.limit ?? 8
   requireValue(Number.isSafeInteger(limit) && limit > 0 && Math.abs(Date.now() - Date.parse(at)) < 30000,
@@ -220,6 +224,20 @@ async function handle(req, socket) {
     return { epoch: gen.epoch, response: { suggestions: [], fallback: 'index_building',
       headEventHash: gen.header.headEventHash, governanceReview: gen.header.governanceReview },
       diagnostic: { route: 'deferred', slot: 'W', head: gen.header.headEventHash, reason: 'index_building' } }
+  }
+  if (!primed && req.slot === 'R' && req.nativeOnPending === true) {
+    // The verified pool is already complete. A pending encoder must not
+    // force a second materialization of the same library on the client.
+    const { nativeRecall } = await import('../engine/global-recall.mjs')
+    const response = await withFacts(gen, nativeRecall(gen, { ...req, limit }), at)
+    requireValue(gen.valid() && enabled(), 'snapshot_changed')
+    const counts = response.recallCounts
+    return { epoch:gen.epoch, response, diagnostic: {
+      route: counts.mandatory ? 'rules-pinned' : 'native', slot:'R', native:true,
+      reason:'index_building', head:response.headEventHash, service_ms:performance.now() - start,
+      indexedCount:counts.eligible, selectedCount:counts.ranked, pinnedCount:counts.mandatory,
+      packedCount:counts.delivered, packedBytes:Buffer.byteLength(response.context.join('\n')),
+      count:response.context.length } }
   }
   requireValue(primed, 'index_building')
   if (timing) timing.indexMs = Math.round((performance.now() - waiting) * 100) / 100

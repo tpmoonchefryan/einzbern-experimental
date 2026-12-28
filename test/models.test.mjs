@@ -10,6 +10,7 @@ import { zstdCompressSync } from 'node:zlib'
 import { download, installModels } from '../runtime/install-models.mjs'
 import { header, pad, files, extract, validate, verifyTree } from '../runtime/model-files.mjs'
 import { lock, manifestSha256, modelState, indexRevision } from '../runtime/model-state.mjs'
+import { Resident } from '../runtime/resident.mjs'
 import { modelInputs, modelDigests, modelAssets, releaseAssets, subjectNames } from '../scripts/signing/statement.mjs'
 import { CHANNEL_VERSION, parseArguments, verifyOfficial } from '../skill/mana-orchestrate/scripts/install.mjs'
 
@@ -28,6 +29,63 @@ function fixture(change = () => {}) {
   const archive = zstdCompressSync(tar)
   return { archive, spec: { ...lock, ...signature(archive), files: members, expanded: files.length * data.length } }
 }
+
+test('the resident retains two exact pools per profile across role changes and skips', async t => {
+  const dir = temp(t)
+  const run = join(dir, 'run')
+  mkdirSync(run)
+  for (const file of files) writeFileSync(join(run, file), 'fixture')
+  // Exercise the private line protocol without loading release weights. The
+  // worker forgets every pool except the two named in the most recent frame.
+  const pipe = join(dir, 'pipe.cjs')
+  writeFileSync(pipe, `#!${process.execPath}
+const cache = new Map()
+require('node:readline').createInterface({ input:process.stdin }).on('line', line => {
+  const { id, profile, scope, generation, retain, request, bundle, skip } = JSON.parse(line)
+  const { trace_id, slot, candidates } = request
+  if (candidates) cache.set(generation, { scope, profile, slot, candidates })
+  const entry = cache.get(generation)
+  if (entry.scope !== scope || entry.profile !== profile || entry.slot !== slot) process.exit(1)
+  for (const [key, value] of cache) {
+    if (value.profile === profile && key !== generation && key !== retain) cache.delete(key)
+  }
+  const pool = entry.candidates.filter(c => !skip.includes(c.ref))
+  const result = { trace_id, slot, bundle_id:bundle, elapsed_ms:0, reason_code:'RANKED', abstain:false,
+    order:pool.map((_, i) => i), scores:pool.map(c => c.text.length) }
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+  const runtime = new Resident(run, { python: pipe, selected: fixture().spec })
+  try {
+    const item = ref => Object.freeze({ ref, text: ref, revision: '1', status: 'valid' })
+    const a = Object.freeze([item('common')])
+    const b = Object.freeze([...a, item('role')])
+    const c = Object.freeze([item('other')])
+    async function predict(pool, hit, { slot = 'R', scope = 'one', kind, skip = [] } = {}) {
+      const timing = {}
+      const result = await runtime.projected(slot, scope, pool, 'term', new Date().toISOString(),
+        'trace', skip, kind, { timing })
+      assert.equal(timing.poolHit, hit)
+      assert.deepEqual(result.ranked.map(r => r.score), pool.filter(r => !skip.includes(r.ref)).map(r => r.text.length))
+    }
+    await predict(a, false)
+    await predict(b, false, { skip: ['common'] })
+    await predict(a, true)
+    await predict(b, true)
+    await predict(c, false)
+    await predict(b, true)
+    await predict(a, false)
+    await predict(a, false, { scope: 'two' })
+    await predict(a, false, { slot: 'W', kind: 'card' })
+    await predict(b, false, { slot: 'W', kind: 'card' })
+    await predict(a, false, { slot: 'W', kind: 'minutes' })
+    await predict(a, true, { slot: 'W', kind: 'card' })
+    await predict(b, true, { slot: 'W', kind: 'card' })
+    await predict(Object.freeze([...a]), false, { slot: 'W', kind: 'card' })
+  } finally {
+    runtime.close()
+  }
+})
 
 test('model transfer defaults, explicit offline inputs and conflicting flags', () => {
   const parse = (...args) => parseArguments(['--version', CHANNEL_VERSION, ...args])

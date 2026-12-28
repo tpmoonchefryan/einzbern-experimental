@@ -74,11 +74,10 @@ function targetHeader(state, projectId) {
     perPromptBytes: budget, knowledgeReasonCode: 'KNOWLEDGE_LIST_READY', userKnowledgeReasonCode: 'KNOWLEDGE_LIST_READY' }
 }
 
-// Only projects with identical role visibility can share this pool. Their own
-// settings and mandatory reviews never come from the project that warmed it.
-export async function generationSource(binding, device, at, proof) {
+// A library proof covers the local and user stores. Keep the original card
+// objects here: imported cards can carry non-serializable scope bindings.
+export async function readGenerationSource(binding, device, at, proof) {
   const root = binding.libraryPath
-  const projectId = binding.entry.projectId ?? null
   const workspaceId = binding.libraryId
   const current = proof ?? await sourceProof(binding, device)
   const source = await readRecallAuthority(root, true)
@@ -86,14 +85,26 @@ export async function generationSource(binding, device, at, proof) {
   requireValue(state.metadata.workspaceId === workspaceId && state.headEventHash &&
     !state.library?.rejectedEvents?.length, 'unverified_library')
   requireValue(!recallMetadataOnly(state.settings), 'native_settings_required')
+  const all = await cards(root, false, at, authority)
+  const user = await cards(root, true, at, authority)
+  const expires = Math.min(expiry(all), expiry(user))
+  requireValue(current(), 'snapshot_changed')
+  return { root, workspaceId, at, proof: current, source, all, user, expires }
+}
+
+// Reapply the target's own scope, shadowing, settings and mandatory review
+// before constructing its candidates. A peer projection is never a source.
+export function projectGeneration(snapshot, projectId, at = snapshot.at) {
+  const { root, workspaceId, proof: current, source, all, user } = snapshot
+  const { state } = source
+  const instant = Date.parse(at)
+  requireValue(instant >= Date.parse(snapshot.at) && instant <= snapshot.expires, 'snapshot_changed')
   const header = targetHeader(state, projectId)
   const projects = state.projects.filter(p => !p.tombstone)
   const live = new Set(projects.map(p => p.id))
-  const all = await cards(root, false, at, authority)
   const roles = all.filter(c => c.scope === 'role')
   const local = all.filter(c => c.scope !== 'role' || intrinsicScopeMatchesProject(c, projectId))
   const ids = new Set(local.map(card => card.id))
-  const user = await cards(root, true, at, authority)
   const metadata = [...local, ...user.filter(card => !ids.has(card.id))]
   const targets = [{ projectId, header }]
   for (const id of [null, ...live]) {
@@ -121,12 +132,17 @@ export async function generationSource(binding, device, at, proof) {
     }
   }
   const expires = Math.min(expiry(metadata), view.expires)
-  const valid = (now = Date.now()) => now >= Date.parse(at) && now <= expires && current()
+  const valid = (now = Date.now()) => now >= instant && now <= expires && current()
   requireValue(valid(), 'snapshot_changed')
   const coverage = { minutes: minutes.length, work: work.length, project: header.knowledgeReasonCode,
     user: header.userKnowledgeReasonCode, eligible: view.candidates.filter(c => c.status === 'valid').length }
   return { data: { projectId, workspaceId, root, epoch: current.key, expires, pool: view.candidates, coverage,
     targets, header }, valid, source, proof: current }
+}
+
+export async function generationSource(binding, device, at, proof) {
+  const snapshot = await readGenerationSource(binding, device, at, proof)
+  return projectGeneration(snapshot, binding.entry.projectId ?? null)
 }
 
 export async function buildGeneration(binding, device, at, proof) {

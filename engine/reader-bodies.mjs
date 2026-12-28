@@ -103,7 +103,7 @@ export function entityRecord(row) {
 // A generation owns its body cache. No row, success or failure is reusable
 // after replacement. Only serialized, explicitly requested records enter LRU.
 export function createBodyReader(gen, { device = process.env.EINZBERN_HOME || join(homedir(), '.einzbern'),
-  source, proof, maxBytes = 4 * 1024 * 1024, maxRecords = 256 } = {}) {
+  source, proof, getSource, maxBytes = 4 * 1024 * 1024, maxRecords = 256 } = {}) {
   requireValue(Number.isSafeInteger(maxBytes) && maxBytes >= 0 &&
     Number.isSafeInteger(maxRecords) && maxRecords >= 0, 'invalid_request')
   const cache = new Map()
@@ -125,6 +125,13 @@ export function createBodyReader(gen, { device = process.env.EINZBERN_HOME || jo
     requireValue(gen.root, 'unverified_library')
     proof ??= await sourceProof({ libraryPath: gen.root, entry: { projectPath: gen.root } }, device)
     requireValue(proof.key === gen.epoch && proof(), 'snapshot_changed')
+    // Resident groups share the library's bounded authority. Only this
+    // generation's validated references enter its private record cache.
+    if (getSource) {
+      const shared = await getSource()
+      requireValue(gen.valid() && proof(), 'snapshot_changed')
+      return shared
+    }
     if (!source) {
       const view = await readRecallAuthority(gen.root, true)
       requireValue(gen.valid() && proof(), 'snapshot_changed')

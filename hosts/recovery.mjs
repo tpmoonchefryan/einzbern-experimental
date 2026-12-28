@@ -11,7 +11,7 @@ const reasons = new Set([...transient, ...indexFailures, 'inactive', 'scope_mism
   'different_device', 'private_socket_required', 'invalid_request', 'invalid_projection', 'targeted_review',
   'unregistered_project', 'service_deadline', 'service_unavailable', 'rules_selected', 'response_too_large',
   'wrong_reply', 'invalid_advice', 'invalid_recall', 'invalid_warm', 'index_failed', 'index_deadline',
-  'unverified_library', 'native_settings_required', 'cards_incomplete', 'invalid_budget', 'inference_timeout', 'projection_lost',
+  'source_capacity', 'unverified_library', 'native_settings_required', 'cards_incomplete', 'invalid_budget', 'inference_timeout', 'projection_lost',
   'mandatory_over_budget', 'mandatory_exceeds_limit', 'unresolved_successor', 'outside_linux_lab', 'EACCES', 'ENOENT', 'ECONNREFUSED', 'EMFILE', 'EAGAIN'])
 const stages = new Set(['binding', 'inventory', 'request', 'projection', 'publish', 'verify', 'poll', 'backoff'])
 const delays = [25, 75, 200]
@@ -181,8 +181,10 @@ export function warmIndex(request, wait, options = {}) {
       }
       if (states.some(v => !['cold', 'building', 'ready'].includes(v)) ||
           r.indexReady !== states.every(v => v === 'ready')) throw Error('invalid_warm')
-      if (!wait || r.indexReady)
-        return { ...result, diagnostic: { route: r.indexReady ? 'ready' : 'building', slot: 'warm', polls,
+      if (r.sourceReady !== undefined && typeof r.sourceReady !== 'boolean') throw Error('invalid_warm')
+      const ready = r.indexReady && r.sourceReady !== false
+      if (!wait || ready)
+        return { ...result, diagnostic: { route: ready ? 'ready' : 'building', slot: 'warm', polls,
           ...(projectionSource ? { projectionSource } : {}) } }
       control.mark('poll')
       await (options.pause ?? sleep)(Math.min(100 * 2 ** Math.min(polls++, 4), 1500, control.remaining()))

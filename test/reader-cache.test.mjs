@@ -43,6 +43,34 @@ test('a publication stays atomic on invalidation, incomplete targets, expiry and
   await assert.rejects(other.readBatch(['project:a']), /snapshot_changed/)
 })
 
+test('group LRU protects active readers and rejects overlapping or cross-head publications', async () => {
+  const cache = createReaderCache({ groupCapacity: 2, createIndex: gen => ({ pool: gen.eligible }) })
+  const a = fixture('a')
+  const b = fixture('b')
+  const c = fixture('c')
+  const viewA = cache.lookup(a, 'one')
+  const viewB = cache.lookup(b, 'one')
+  assert.notEqual(viewA.index, viewB.index)
+  assert.equal(viewA.index.pool, viewA.eligible)
+  assert(viewA.valid() && viewB.valid())
+  c.projection.targets = [c.projection, a.projection].map(({ projectId, header }) => ({ projectId, header }))
+  assert.throws(() => cache.lookup(c, 'one'), /invalid_projection/)
+  delete c.projection.targets
+  const wrong = fixture('c')
+  wrong.projection.header.headEventHash = 'other'
+  assert.throws(() => cache.lookup(wrong, 'one'), /snapshot_changed/)
+  assert.equal(cache.lookup(a, 'one'), viewA)
+  const viewC = cache.lookup(c, 'one')
+  assert(viewA.valid() && !viewB.valid() && viewC.valid())
+  assert.equal(cache.get(a.workspaceId), viewC)
+  assert.equal([...cache].length, 1)
+  assert.equal(cache.stats().groups, 2)
+  await assert.rejects(viewB.readBatch(['project:a']), /snapshot_changed/)
+  const fresh = cache.lookup(fixture('a', a.workspaceId, 'v2'), 'one')
+  assert(fresh.valid() && !viewA.valid() && !viewC.valid())
+  assert.equal(cache.stats().groups, 1)
+})
+
 test('validity is half-open even for a body already served from a published generation', async () => {
   const cache = createReaderCache()
   const req = fixture()
@@ -99,7 +127,7 @@ test('registered and generic readers share a verified library, isolate governanc
   mkdirSync(device, { mode:0o700 })
   const { initializeLibrary, createProject, recordMinutes, createWork, updateProject } =
     await import('../.baselines/einzbern/dist/build/packages/core/src/workspace.js')
-  const { initializeKnowledgeStore, createKnowledgeUnit, listKnowledgeMetadata, readKnowledgeBodies } =
+  const { initializeKnowledgeStore, createKnowledgeUnit, listKnowledgeMetadata, readKnowledgeBodies, removeKnowledgeUnit } =
     await import('../.baselines/einzbern/dist/build/packages/core/src/knowledge-core.js')
   const at = '2025-10-01T00:00:00Z'
   const { metadata: { workspaceId } } = await initializeLibrary({ root, createdAt: at })
@@ -125,7 +153,7 @@ test('registered and generic readers share a verified library, isolate governanc
   const first = await write('Q-ONE', 'Use the east bracket.')
   await initializeKnowledgeStore(root, { disposableAcknowledged: true })
   const body = 'The violet bracket opens at 12 N·m.'
-  await createKnowledgeUnit(root, {
+  const common = {
     occurredAt: at, externalKey: 'Q-BRACKET', scope: 'project', projectId: a,
     roleScopes: [], category: 'workflow', kind: 'fact', tags: ['fixture'], subject: 'Bracket calibration',
     summary: 'Synthetic bracket', snippet: 'Measure the torque.', accountableOwnerId: 'owner:fixture',
@@ -133,7 +161,8 @@ test('registered and generic readers share a verified library, isolate governanc
     linkedGateIds: [], linkedEvidenceIds: [], retrievalDisposition: 'default', freshnessState: 'fresh',
     lastVerified: null, stalenessPolicy: { maximumAgeDays: null, unknownDisposition: 'fail-closed' },
     exportDisposition: 'metadata-only', body,
-  })
+  }
+  await createKnowledgeUnit(root, common)
   const { records: [card] } = await listKnowledgeMetadata(root, { at })
   const binding = { libraryPath: root, libraryId: workspaceId, entry: { projectId: a, projectPath: join(home, a) } }
   const request = async project => ({ project, workspaceId, epoch: (await sourceProof(binding, device)).key })
@@ -192,4 +221,76 @@ test('registered and generic readers share a verified library, isolate governanc
   const changed = await cache.resolve(await request(a), root)
   assert.equal((await changed.readBatch([a])).records[0].record.name, 'ALPINE CAMP')
   assert.equal(changed.delta.updated, 1)
+
+  await t.test('a first role switch reuses only the authority, then alternates without revalidation', async () => {
+    const { withRecallObservation } =
+      await import('../.baselines/einzbern/dist/build/packages/core/src/recall-observation.js')
+    const role = { ...common, externalKey: 'Q-SCALE', scope: 'role', roleScopes: ['operator'],
+      subject: 'Alpine scale', summary: 'Operator', snippet: 'Weigh it.', body: 'Select scale seven.' }
+    await createKnowledgeUnit(root, role)
+    // The same ID in the user store is shadowed only where the role is visible.
+    const personal = { ...role, scope: 'user', roleScopes: [], projectId: null,
+      subject: 'Personal scale', body: 'Select scale nine.' }
+    await createKnowledgeUnit(root, personal)
+    const scoped = (await listKnowledgeMetadata(root, { at })).records.find(row => row.externalKey === role.externalKey)
+    const userRef = 'user/' + scoped.id
+    const plain = await request(null)
+    const operator = { ...plain, project: a }
+    const coast = { ...plain, project: b }
+    const groups = createReaderCache({ device, createIndex: gen => ({ pool: gen.eligible }) })
+    const before = await groups.resolve(plain, root)
+    const switching = await withRecallObservation(async () => {
+      const [first, other, repeated] = await Promise.all([operator, coast, operator].map(req => groups.resolve(req, root)))
+      assert.equal(first, repeated)
+      assert.equal(other.index, before.index)
+      assert.notEqual(first.index, before.index)
+      assert.equal(other.header.governanceReview.references[0].ref, next)
+      assert.deepEqual(first.header.governanceReview.references, [])
+      assert.equal(first.delta.sourceReused, true)
+      assert.equal(first.byRef.get(card.id), before.byRef.get(card.id))
+      assert.equal((await first.readBatch([next, work])).records[1].record.id, work)
+      assert.equal(groups.lookup(plain, root), before)
+      assert.equal(groups.lookup(operator, root), first)
+      return first
+    })
+    assert.equal(switching.observation.materializations, 0)
+    const selected = switching.value
+    assert(before.valid() && selected.valid())
+    assert(!JSON.stringify(publication(before)).includes(role.subject))
+    assert(!JSON.stringify(publication(selected)).includes(personal.subject))
+    assert.equal((await before.readBatch([userRef])).records[0].record.body, personal.body)
+    assert.equal((await selected.readBatch([scoped.id])).records[0].record.body, role.body)
+    await assert.rejects(selected.readBatch([userRef]), /unsupported_reference/)
+    await assert.rejects(before.readBatch([scoped.id]), /unsupported_reference/)
+    assert.deepEqual(selected.pool, (await buildGeneration(binding, device, new Date().toISOString())).pool)
+
+    // A peer can publish one group. Warm must attach the private authority
+    // under that same head before claiming that the resident is ready.
+    const warm = createReaderCache({ device })
+    const peer = await warm.resolve({ ...plain, projection: publication(before) }, root)
+    assert.equal(warm.ready(plain, root), false)
+    const filling = await withRecallObservation(() => Promise.all([
+      warm.prepare(plain, root), warm.prepare(coast, root), peer.readBatch([work]),
+    ]))
+    assert.equal(filling.observation.materializations, 1)
+    assert.equal(filling.value[0], peer)
+    assert(warm.ready(plain, root))
+    assert.equal(warm.lookup(plain, root), peer)
+    assert.deepEqual(warm.lookup(operator, root).pool, selected.pool)
+    assert.equal(warm.stats().sources, 1)
+    assert.equal(warm.stats().groups, 2)
+    assert(warm.stats().sourceBytes > 0 && warm.stats().sourceBytes <= 256 * 1024 * 1024)
+
+    const old = publication(selected)
+    await removeKnowledgeUnit(root, { id: scoped.id, reason: 'invalid', basis: 'Fixture removal',
+      actor: 'agent:fixture', occurredAt: at })
+    await assert.rejects(selected.readBatch([scoped.id]), /snapshot_changed/)
+    const after = await groups.resolve(await request(a), root)
+    assert(!before.valid() && !selected.valid())
+    assert(!after.byRef.has(scoped.id))
+    assert.equal((await after.readBatch([userRef])).records[0].record.body, personal.body)
+    assert.equal((await groups.resolve(await request(null), root)).pool, after.pool)
+    await assert.rejects(groups.resolve({ ...operator, projection: old }, root), /snapshot_changed/)
+    assert(after.valid())
+  })
 })
