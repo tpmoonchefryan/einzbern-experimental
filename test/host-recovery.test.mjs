@@ -196,3 +196,24 @@ test('warm waits for verified source readiness even when all model indexes are r
     return { ...reply, response: { ...reply.response, sourceReady: 'pending' } }
   }, true, instant), /invalid_warm/)
 })
+
+test('only acknowledged warm status socket timeouts allow bounded observation of the same head', async () => {
+  const timeout = () => Object.assign(Error('service_deadline'), { socketTimeout: true })
+  const run = (next, calls = []) => warmIndex((start, control) => {
+    control.checkScope(bind, proof)
+    calls.push(start)
+    if (start) return index('A', 'building')
+    if (calls.length === 2) throw timeout()
+    return next()
+  }, true, instant)
+  const calls = []
+  const result = await run(() => index('A'), calls)
+  assert.deepEqual(calls, [true, false, false])
+  assert.equal(result.diagnostic.missed, 1)
+  await assert.rejects(run(() => index('B')), /snapshot_changed/)
+  const stalled = []
+  await assert.rejects(run(() => { throw timeout() }, stalled), /service_deadline/)
+  assert.equal(stalled.length, 5)
+  await assert.rejects(warmIndex(() => { throw timeout() }, true, instant), /service_deadline/)
+  await assert.rejects(run(() => { throw Error('unsafe_source') }), /unsafe_source/)
+})

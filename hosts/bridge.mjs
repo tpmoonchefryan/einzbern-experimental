@@ -29,7 +29,7 @@ async function send(request, timeout = 900, build) {
     const socket = createConnection(socketPath)
     let buffer = '', answered = false, done = false
     let buildError, abandonTimer
-    const timer = setTimeout(() => finish(Error('service_deadline')), timeout)
+    const timer = setTimeout(() => finish(Object.assign(Error('service_deadline'), { socketTimeout: true })), timeout)
     const finish = (error, answer) => {
       if (done) return
       done = true

@@ -155,9 +155,23 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
 // A failed job, missing index or a changed binding cannot be reported as ready.
 export function warmIndex(request, wait, options = {}) {
   return recover('warm', async control => {
-    let epoch, head, projectionSource, polls = 0
+    let epoch, head, projectionSource, polls = 0, missed = 0
     for (;;) {
-      const result = await request(!polls, control)
+      // A busy resident may miss a status sample during authority replay.
+      // Only an acknowledged warm may be observed again. Never replay start
+      // or accept a timeout as readiness. Keep the original head and budget.
+      let result
+      try {
+        result = await request(!polls, control)
+      } catch (error) {
+        if (!wait || !polls || !error.socketTimeout || error.message !== 'service_deadline' || missed >= 3)
+          throw error
+        missed++
+        control.mark('poll')
+        await (options.pause ?? sleep)(Math.min(1500, control.remaining()))
+        control.remaining()
+        continue
+      }
       projectionSource ??= result.diagnostic?.projectionSource
       const r = result.response
       if (!result.epoch || !r?.head || !r.indexes) throw Error('invalid_warm')
@@ -184,7 +198,7 @@ export function warmIndex(request, wait, options = {}) {
       if (r.sourceReady !== undefined && typeof r.sourceReady !== 'boolean') throw Error('invalid_warm')
       const ready = r.indexReady && r.sourceReady !== false
       if (!wait || ready)
-        return { ...result, diagnostic: { route: ready ? 'ready' : 'building', slot: 'warm', polls,
+        return { ...result, diagnostic: { route: ready ? 'ready' : 'building', slot: 'warm', polls, ...(missed ? { missed } : {}),
           ...(projectionSource ? { projectionSource } : {}) } }
       control.mark('poll')
       await (options.pause ?? sleep)(Math.min(100 * 2 ** Math.min(polls++, 4), 1500, control.remaining()))
