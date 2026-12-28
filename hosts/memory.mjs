@@ -218,14 +218,16 @@ async function handle(req, socket) {
   const kind = req.slot === 'R' ? 'R' : req.kind
   const pending = req.slot === 'W' && drafts.open(gen)
   const waiting = timing && performance.now()
-  const primed = await gen.index.wait(kind, indexWait(req.slot, gen.eligible.length, req.followIndex))
+  const nativeDecisions = req.slot === 'R' &&
+    (await import('../engine/global-recall.mjs')).preferNativeDecisions(gen, { ...req, limit })
+  const primed = !nativeDecisions && await gen.index.wait(kind, indexWait(req.slot, gen.eligible.length, req.followIndex))
   requireValue(gen.valid() && enabled() && (!pending || pending()), 'snapshot_changed')
   if (!primed && req.slot === 'W') {
     return { epoch: gen.epoch, response: { suggestions: [], fallback: 'index_building',
       headEventHash: gen.header.headEventHash, governanceReview: gen.header.governanceReview },
       diagnostic: { route: 'deferred', slot: 'W', head: gen.header.headEventHash, reason: 'index_building' } }
   }
-  if (!primed && req.slot === 'R' && req.nativeOnPending === true) {
+  if (nativeDecisions || (!primed && req.slot === 'R' && req.nativeOnPending === true)) {
     // The verified pool is already complete. A pending encoder must not
     // force a second materialization of the same library on the client.
     const { nativeRecall } = await import('../engine/global-recall.mjs')
@@ -234,7 +236,7 @@ async function handle(req, socket) {
     const counts = response.recallCounts
     return { epoch:gen.epoch, response, diagnostic: {
       route: counts.mandatory ? 'rules-pinned' : 'native', slot:'R', native:true,
-      reason:'index_building', head:response.headEventHash, service_ms:performance.now() - start,
+      reason:nativeDecisions ? 'literal_decisions' : 'index_building', head:response.headEventHash, service_ms:performance.now() - start,
       indexedCount:counts.eligible, selectedCount:counts.ranked, pinnedCount:counts.mandatory,
       packedCount:counts.delivered, packedBytes:Buffer.byteLength(response.context.join('\n')),
       count:response.context.length } }

@@ -291,6 +291,10 @@ export async function manual(args) {
 }
 
 async function runManual(args) {
+  if (args[0] === 'emx-event' && args.length === 2 && ['observe', 'observations'].includes(args[1])) {
+    const { observationCommand } = await import('../engine/observation.mjs')
+    return { response: observationCommand(args[1]) }
+  }
   if (args.length === 1 && args[0] === 'emx-status')
     return send({ slot: 'status', ...(process.env.EMX_DIAGNOSTIC === '1' && { profile: true }) }, 3000)
   if (args[0] === 'emx-telemetry' && args.length === 2 && ['status', 'on', 'off'].includes(args[1])) {
@@ -330,5 +334,5 @@ async function runManual(args) {
     const { session, event_features } = JSON.parse(readFileSync(0, 'utf8'))
     return hosted({ ...options, slot: 'T', session, event_features })
   }
-  throw Error('usage: emx-status | emx-warm [--wait] | emx-telemetry status|on|off | emx-advise minutes|card|experience | emx-event [recheck]')
+  throw Error('usage: emx-status | emx-warm [--wait] | emx-telemetry status|on|off | emx-advise minutes|card|experience | emx-event [recheck|observe|observations]')
 }

@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib'
 import { writeUstar } from '../.baselines/einzbern/scripts/lib/tar.mjs'
 import { verifyCompanion } from '../scripts/verify-companion.mjs'
 
-const version = '6.0.0-experimental.6'
+const version = '6.0.0-experimental.7'
 const root = 'einzbern-experimental-' + version + '/'
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const models = Buffer.from('fixture manifest')

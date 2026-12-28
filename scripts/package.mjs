@@ -1,3 +1,5 @@
+import { stageManaged, managedBundle } from './managed.mjs'
+import { patchNavigation } from '../hosts/navigation.mjs'
 import { execFileSync } from 'node:child_process'
 import { readPerformance } from './reader-performance.mjs'
 import { segmentReader } from './segment-reader.mjs'
@@ -152,6 +154,7 @@ for (const module of ['codex-peer-batch.js', 'codex-peer-hooks.js']) {
   writeFileSync(path, peerCompatibility(readFileSync(path, 'utf8'), false))
 }
 stageCodexReads(dest, join(overlay, core, 'packages'))
+stageManaged(join(overlay, core, 'packages'))
 for (const [name, pin] of Object.entries(pins)) {
   const path = join(dest, 'scripts', name + '.mjs')
   const source = readFileSync(path, 'utf8')
@@ -260,6 +263,7 @@ for (const [name, pin] of Object.entries(pins)) {
         return
     }`)
   }
+  text = patchNavigation(name, managedBundle(text))
   if (name === 'einzbern') {
     // Keep the backup identity check bound to the real executing module.
     // Both that module and the canonical entry must be in the verified tree.

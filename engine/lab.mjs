@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statfsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { requireValue } from '../runtime/contract.mjs'
 
 // Linux O_PATH pins the inode without opening a data stream, including
@@ -47,7 +47,8 @@ export function labEntry(lab, path, st) {
 // A synthetic Linux device must be a private local directory, never a
 // mounted user library. Admission is separate from the per-read inventory.
 export function labRoot(device, root = process.env.EMX_LAB_HOME) {
-  requireValue(typeof root === 'string' && /^\/tmp\/emx-lab-[a-zA-Z0-9_-]{6,64}$/u.test(root) &&
+  const cloud = typeof root === 'string' && /^\/content\/[a-z0-9_-]{6,48}\/[0-9]{1,8}\/emx-lab-[a-zA-Z0-9_-]{6,64}$/u.test(root)
+  requireValue(typeof root === 'string' && (cloud || /^\/tmp\/emx-lab-[a-zA-Z0-9_-]{6,64}$/u.test(root)) &&
     root === homedir() && process.env.EINZBERN_HOME === device && device === join(root, '.einzbern') &&
     realpathSync(root) === root, 'isolated_linux_home_required')
   const st = lstatSync(root, { bigint: true })
@@ -57,7 +58,16 @@ export function labRoot(device, root = process.env.EMX_LAB_HOME) {
   const fsType = statfsSync(root).type >>> 0
   requireValue([0xef53, 0x794c7630, 0x01021994, 0x58465342].includes(fsType),
     'unsupported_volume')
-  return { root, dev: st.dev, overlay: fsType === 0x794c7630, mount: mountId(root, st) }
+  const mount = mountId(root, st)
+  if (cloud) {
+    for (const path of [dirname(root), dirname(dirname(root))]) {
+      const parent = lstatSync(path, { bigint: true })
+      requireValue(parent.isDirectory() && parent.uid === st.uid && parent.dev === st.dev &&
+        (parent.mode & 0o077n) === 0n && mountId(path, parent) === mount, 'private_linux_home_required')
+    }
+    requireValue(mountId('/content', lstatSync('/content', { bigint: true })) === mount, 'outside_linux_lab')
+  }
+  return { root, dev: st.dev, overlay: fsType === 0x794c7630, mount }
 }
 
 export function labPath(lab, path) {

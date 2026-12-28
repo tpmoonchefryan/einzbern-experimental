@@ -27,7 +27,11 @@ export async function decide(generation, runtime, req, start = performance.now()
   const mode = projectedMode(slot, kind, runtime.readPolicy)
   const eligible = read && mode === 'fusion' && !hard.named.length && !hard.pins.length && query.length <= 384
   const index = read && recallIndex(generation)
-  const anchor = eligible && index.entityEvidence(query)
+  const grounding = read && index.entityEvidence(query, [], hard)
+  // Preserve the native refusal even if a model independently ranks a pin.
+  requireValue(!grounding || !['entity_conflict', 'name_ambiguous'].includes(grounding.reason),
+    'native_disambiguation_required')
+  const anchor = eligible && grounding
   const compare = eligible && !anchor && pool.length >= 3 && pool.length <= 12
   const groups = eligible && !anchor && limit >= 2 && pool.length > 12 && comparisonLinks(generation, hard)
   const job = compare ? { ...execution, subject: querySubject(query) ?? query }

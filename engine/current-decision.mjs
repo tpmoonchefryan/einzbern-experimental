@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+import { parseStrictInstant } from '../.baselines/einzbern/dist/build/packages/protocol/src/index.js'
+import { requireValue } from '../runtime/contract.mjs'
+import { businessData, decisionView, unverifiedRelation } from './current-view.mjs'
+import { decisionReference } from './policy-action.mjs'
+
+export { decisionView }
+
+// A caller supplies an already verified projection, never a collection of
+// ranked hits. A successor may have no lexical match with the original query.
+function snapshot(gen, options) {
+  const workspaceId = gen.header?.workspaceId ?? gen.workspaceId
+  const headEventHash = gen.header?.headEventHash ?? gen.head ?? gen.headEventHash
+  const version = gen.header?.version ?? gen.version ?? null
+  const at = options.at ?? gen.at ?? new Date().toISOString()
+  const asOf = options.asOf ?? null
+  const instant = parseStrictInstant(asOf ?? at)
+  const history = options.history ?? false
+  requireValue(typeof history === 'boolean' && gen.byRef instanceof Map, 'invalid_request')
+  requireValue(workspaceId && headEventHash && (!gen.valid || gen.valid()) &&
+    [gen.workspaceId, options.workspaceId].every(id => id === undefined || id === workspaceId) &&
+    [gen.head, gen.headEventHash, options.headEventHash].every(head => head === undefined || head === headEventHash) &&
+    [gen.version, options.version].every(v => v === undefined || v === version), 'snapshot_changed')
+  const readTime = parseStrictInstant(at)
+  requireValue(instant <= readTime && (!gen.at || parseStrictInstant(gen.at) === readTime), 'snapshot_changed')
+  return { byRef: gen.byRef, byAlias: gen.byAlias, uncertain: new Map(), instant,
+    header: { workspaceId, headEventHash, version, at, asOf, history } }
+}
+
+function targetOf(input, options, { header }) {
+  const target = typeof input === 'string' ? { ref: input } : input
+  requireValue(target && typeof target === 'object' && !Array.isArray(target), 'invalid_request')
+  const { ref, revision, object = options.object, field = options.field,
+    scope = options.scope, projectId = options.projectId } = target
+  for (const part of [ref, object, field, projectId, scope]) {
+    requireValue(part === undefined || typeof part === 'string' && part.trim(), 'invalid_request')
+  }
+  requireValue(ref || object && field && revision === undefined, 'invalid_request')
+  for (const key of ['headEventHash', 'workspaceId', 'version']) {
+    requireValue(target[key] === undefined || target[key] === header[key], 'snapshot_changed')
+  }
+  return { ref, revision, object, field, scope, projectId }
+}
+
+function stateAt(row, { instant, header, byRef }) {
+  const { recordedAt, validFrom, validUntil } = row.time ?? {}
+  if (header.asOf && !recordedAt && !validFrom) return 'undated'
+  if ((recordedAt && instant < parseStrictInstant(recordedAt)) ||
+    (validFrom && instant < parseStrictInstant(validFrom))) return 'future'
+  if (!['valid', 'obsolete', 'withdrawn'].includes(row.status)) return 'unknown_status'
+  if (header.history) return 'historical'
+
+  const next = new Set((row.relations ?? []).filter(edge => edge.type === 'supersededBy').map(edge => edge.ref))
+  if (row.successor != null) next.add(row.successor)
+  if (next.size > 1 || next.size && row.status !== 'obsolete') return 'conflict'
+  if (next.size && !row.successor) return 'broken_successor'
+  if (row.status === 'valid') {
+    return validUntil && parseStrictInstant(validUntil) <= instant ? 'expired' : 'valid'
+  }
+  // Reconstruct the half-open interval only when the caller explicitly asks
+  // for an earlier instant and the projection proves the end of validity.
+  if (header.asOf && validUntil && instant < parseStrictInstant(validUntil)) return 'valid'
+  if (header.asOf && !validUntil) return 'undated'
+  if (row.successor) return byRef.get(row.successor)?.kind === 'minutes' ? 'superseded' : 'broken_successor'
+  if (row.status === 'withdrawn' || row.relations?.some(edge => edge.type === 'declaredIn')) return 'withdrawn'
+  return 'obsolete'
+}
+
+function failure(target, reason, path = []) {
+  const status = ['withdrawn', 'conflict'].includes(reason) ? reason : 'unknown'
+  return { status, reason, requestedRef: target.ref ?? null, ref: null, path, decision: null }
+}
+
+function applicable(row, target) {
+  return !target.projectId || row.source?.projectId === target.projectId || row.projectIds?.includes(target.projectId)
+}
+
+// An opaque clause and a sibling's prose-only correction cannot safely be
+// ordered. A veto is not a successor edge. Never infer the new value here.
+function uncertainRecord(view, id) {
+  if (view.uncertain.has(id)) return view.uncertain.get(id)
+  const prefix = id + '#D'
+  const candidates = view.byAlias?.get(id)
+  let uncertain = false
+  // Resident projections omit the alias index. They contain all decisions of
+  // each live record in their native contiguous numbering, including history.
+  for (let i = 0; !candidates || i < candidates.length; i++) {
+    const ref = candidates ? candidates[i] : prefix + (i + 1)
+    if (!ref.startsWith(prefix)) continue
+    const row = view.byRef.get(ref)
+    if (!row) break
+    if (unverifiedRelation(row) && stateAt(row, view) === 'valid') {
+      uncertain = true
+      break
+    }
+  }
+  view.uncertain.set(id, uncertain)
+  return uncertain
+}
+
+function terminal(view, target, ref, path, row) {
+  if (!applicable(row, target)) return failure(target, 'project_mismatch', path)
+  const decision = decisionView(row, view.header)
+  if (!view.header.history && (decision.unverifiedRelation ||
+    !decision.object && !decision.relations.some(edge => edge.type === 'supersedes') &&
+    uncertainRecord(view, decision.recordId))) return failure(target, 'unverified_relation', path)
+  if (target.object && decision.object !== target.object) return failure(target, 'object_mismatch', path)
+  if (target.scope && decision.scope !== target.scope) return failure(target, 'scope_mismatch', path)
+  if (!target.field && !view.header.history && decision.structured) {
+    if (!decision.fields.length) return failure(target, 'value_unknown', path)
+    if (decision.fields.length > 1) return failure(target, 'field_required', path)
+  }
+  const selected = target.field ? decision.fields.find(item => item.field === target.field)
+    : decision.fields.length === 1 ? decision.fields[0] : undefined
+  if (target.field && !selected) return failure(target, 'field_unknown', path)
+  if (selected?.valueState === 'unknown') return failure(target, 'value_unknown', path)
+  const status = view.header.history || view.header.asOf ? 'historical' : 'current'
+  return { status, reason: view.header.history ? 'exact_history' : view.header.asOf ? 'as_of' : 'valid',
+    requestedRef: target.ref ?? null, ref, path, decision, selected }
+}
+
+function follow(view, target) {
+  const path = []
+  const seen = new Set()
+  let ref = target.ref
+  let project
+  while (true) {
+    if (seen.has(ref)) return failure(target, 'successor_cycle', path)
+    if (!decisionReference(ref)) return failure(target, path.length ? 'broken_successor' : 'invalid_ref', path)
+    const row = view.byRef.get(ref)
+    if (row?.kind !== 'minutes') return failure(target, path.length ? 'broken_successor' : 'missing_ref', path)
+    requireValue(row.ref === ref && row.source?.workspaceId === view.header.workspaceId && row.source?.ref === ref &&
+      (row.headEventHash === undefined || row.headEventHash === view.header.headEventHash), 'snapshot_changed')
+    if (!path.length) {
+      requireValue(target.revision === undefined || target.revision === row.revision, 'snapshot_changed')
+      project = row.source.projectId
+    } else if (row.source.projectId !== project) return failure(target, 'project_mismatch', path)
+    path.push(ref)
+    seen.add(ref)
+    const state = stateAt(row, view)
+    if (state === 'valid' || state === 'historical') return terminal(view, target, ref, path, row)
+    if (state !== 'superseded') return failure(target, state, path)
+    // A native replacement changes validity, but cannot make a different
+    // object's or field's value an answer to the original question.
+    if (path.length === 1) {
+      const initial = businessData(row.text)
+      target.object ??= initial.object
+      target.scope ??= initial.scope
+      if (initial.fields.length === 1) target.field ??= initial.fields[0].field
+    }
+    ref = row.successor
+  }
+}
+
+// Resolve a group of object lookups with one pass. Exact refs need no scan.
+// Do not index prose or let a retired clause shadow a later, independent one.
+function byObject(view, targets) {
+  const requested = new Map(targets.filter(t => !t.ref).map(t => [t.object, []]))
+  if (!requested.size) return requested
+  for (const row of view.byRef.values()) {
+    if (row.kind !== 'minutes') continue
+    const data = businessData(row.text)
+    const group = requested.get(data.object)
+    if (group) group.push({ row, data })
+  }
+  return requested
+}
+
+function lookup(view, target, objects) {
+  if (target.ref) return follow(view, target)
+  if (view.header.history) return failure(target, 'history_requires_ref')
+  let active
+  let reason = 'not_found'
+  for (const { row, data } of objects.get(target.object)) {
+    if (!applicable(row, target) || target.scope && target.scope !== data.scope ||
+      !data.fields.some(item => item.field === target.field)) continue
+    const state = stateAt(row, view)
+    if (state === 'future' || state === 'expired' || state === 'superseded') continue
+    if (state === 'withdrawn' || state === 'obsolete') {
+      if (state === 'withdrawn' || reason === 'not_found') reason = state
+      continue
+    }
+    if (state !== 'valid') return failure(target, state)
+    if (active) return failure(target, 'conflict')
+    active = row
+  }
+  if (!active) return failure(target, reason)
+  return terminal(view, target, active.ref, [active.ref], active)
+}
+
+/** Internal resolution result. Only deliverDecisions projects it for the host. */
+export function resolveDecision(gen, input, options = {}) {
+  const view = snapshot(gen, options)
+  const target = targetOf(input, options, view)
+  const result = lookup(view, target, byObject(view, [target]))
+  requireValue(!gen.valid || gen.valid(), 'snapshot_changed')
+  return result
+}
+
+function payload(result) {
+  const { decision, selected, ref, status } = result
+  return {
+    status, ref, revision: decision.revision, projectId: decision.source.projectId ?? null,
+    ...(decision.object && { object: decision.object }),
+    ...(decision.scope && { scope: decision.scope }),
+    ...(decision.conditions.length && { conditions: decision.conditions }),
+    ...(selected ?? { text: decision.text, valueState: decision.valueState }),
+  }
+}
+
+/** Budget the exact UTF-8 context, including escaped text and line separators. */
+export function deliverDecisions(gen, inputs, options = {}) {
+  const requested = options.budget ?? gen.header?.perPromptBytes ?? 1600
+  requireValue(Array.isArray(inputs) && inputs.length && Number.isSafeInteger(requested) && requested >= 0,
+    'invalid_request')
+  const budget = Math.min(requested, gen.header?.perPromptBytes ?? requested)
+  requireValue(Number.isSafeInteger(budget) && budget >= 0, 'invalid_request')
+  const view = snapshot(gen, options)
+  const targets = inputs.map(input => targetOf(input, options, view))
+  const objects = byObject(view, targets)
+  const refs = []
+  const context = []
+  const delivered = new Set()
+  let bytes = 0
+  const results = targets.map(target => {
+    const result = lookup(view, target, objects)
+    const { requestedRef, reason, status } = result
+    if (!result.decision) return { requestedRef, status, reason }
+    const record = payload(result)
+    const line = JSON.stringify(record)
+    if (delivered.has(line)) return { requestedRef, reason, ...record }
+    const cost = Buffer.byteLength(line) + (context.length ? 1 : 0)
+    if (bytes + cost > budget) return { requestedRef, status: 'withheld', reason: 'over_budget' }
+    context.push(line)
+    delivered.add(line)
+    refs.push(result.ref)
+    bytes += cost
+    return { requestedRef, reason, ...record }
+  })
+  requireValue(!gen.valid || gen.valid(), 'snapshot_changed')
+  return { schemaVersion: 'einzbern.current-decision.v1', ...view.header, results, refs, context, bytes }
+}

@@ -16,7 +16,7 @@ assert.equal(realpathSync(process.env.EINZBERN_HOME), join(home, '.einzbern'))
 assert.equal(readFileSync(join(home, 'ISOLATED-FIXTURE'), 'utf8'), 'synthetic-only')
 const engine = join(home, '.einzbern/engine')
 const version = JSON.parse(readFileSync(join(engine, 'current'))).version
-assert.equal(version, '6.0.0-experimental.6')
+assert.equal(version, '6.0.0-experimental.7')
 const installed = file => import(pathToFileURL(join(engine, version, 'emx/engine', file)))
 const { openLibrary } = await installed('library.mjs')
 const { performPolicyAction } = await installed('operations.mjs')

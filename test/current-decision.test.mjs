@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from 'node:assert/strict'
+import test from 'node:test'
+const root = new URL('../', import.meta.url)
+const { projectKnowledge } = await import(new URL('engine/knowledge-view.mjs', root))
+const { deliverDecisions, resolveDecision } = await import(new URL('engine/current-decision.mjs', root))
+const h = { workspaceId:'workspace:t', version:4, headEventHash:'test-head' }
+const at = '2026-02-01T00:00:00Z'
+const time = i => '2026-01-' + String(i).padStart(2,'0') + 'T00:00:00Z'
+const ref = i => 'minutes:m' + i + '#D1'
+const entry = (i, text, more = {}) => ({ id:'minutes:m' + i, recordedAt:time(i), projectId:'project:a',
+  decisions:[text], ...more })
+const event = (i, next = i - 1) => entry(i, '对象：东站；字段：柜；值：柜' + i + '；记录编号：柜' + (i+10),
+  { declarations: { supersedes:[{ decision:ref(next), by:ref(i) }] } })
+const project = minutes => ({ ...projectKnowledge({ ...h, head:h.headEventHash, at, minutes }), ...h })
+const ask = (gen, target, options) => deliverDecisions(gen, [target], options).results[0]
+const query = { object:'东站', field:'柜' }
+const chain = [entry(1, '对象：东站；字段：柜；值：柜1；记录编号：柜11'),
+  ...Array.from({ length:12 }, (_, i) => event(i + 2))]
+
+test('ordered, reversed and shuffled native chains agree, including explicit history and boundaries', () => {
+  for (const rows of [chain, chain.toReversed(), chain.toSorted((a,b) => a.id.localeCompare(b.id))]) {
+    const gen = project(rows)
+    const path = resolveDecision(gen, ref(1)).path
+    assert.deepEqual(path, chain.map((_, i) => ref(i + 1)))
+    for (const input of [ref(1), query, { ...query, ref:ref(5) }]) {
+      const result = ask(gen, input)
+      assert.equal(result.status, 'current')
+      assert.equal(result.ref, ref(13))
+      assert.equal(result.value, '柜13')
+      assert(!JSON.stringify(result).includes('柜23'))
+    }
+    assert.equal(ask(gen, ref(1), {history:true}).value, '柜1')
+    assert.equal(ask(gen, query, {history:true}).reason, 'history_requires_ref')
+    assert.equal(ask(gen, ref(1), {asOf:time(5)}).value, '柜5')
+    assert.equal(ask(gen, query, {asOf:time(5)}).value, '柜5')
+    assert.equal(ask(gen, ref(1), {asOf:'2026-01-04T23:59:59.999999999Z'}).value, '柜4')
+    assert.equal(ask(gen, ref(5), {asOf:time(3)}).reason, 'future')
+  }
+})
+
+test('withdrawal is final for a reference, yet an independent new decision can match the object', () => {
+  const withdrawal = entry(14, 'Closed.', { declarations:{ withdraws:[ref(13)] } })
+  for (const input of [query, ref(1), ref(13)]) {
+    const gen = project([...chain, withdrawal])
+    const output = deliverDecisions(gen, [input])
+    assert.equal(output.results[0].status, 'withdrawn')
+    assert.equal(output.bytes, 0)
+    assert(!JSON.stringify(output).includes('柜13'))
+    assert.equal(ask(gen, input, {asOf:time(13)}).value, '柜13')
+  }
+  const gen = project([...chain, withdrawal, entry(15, '对象：东站；字段：柜；值：新')])
+  assert.equal(ask(gen, ref(1)).status, 'withdrawn')
+  assert.equal(ask(gen, query).value, '新')
+})
+
+test('field selection never returns another object, field or duplicate label as fallback', () => {
+  const data = JSON.stringify({ object:'东站', fields:{ 柜:'柜1', 日期:'unrequested', quantity:0, enabled:false, note:null } })
+  const gen = project([entry(1, data), entry(2, '对象：西站；字段：柜；值：柜2'),
+    entry(3, '对象：东站；字段：柜；值：柜3', { projectId:'project:b' })])
+  assert.equal(ask(gen, query).status, 'conflict')
+  assert.equal(ask(gen, { ...query, projectId:'project:b' }).value, '柜3')
+  assert.equal(ask(gen, { ...query, projectId:'project:c' }).status, 'unknown')
+  assert.equal(ask(gen, { ...query, field:'日期' }).value, 'unrequested')
+  assert.equal(ask(gen, { ...query, field:'quantity' }).value, 0)
+  assert.equal(ask(gen, { ...query, field:'enabled' }).value, false)
+  assert.equal(ask(gen, { ...query, field:'note' }).valueState, 'empty')
+  assert.equal(ask(gen, { ...query, ref:ref(1), field:'missing' }).reason, 'field_unknown')
+  assert.equal(ask(gen, { ...query, ref:ref(2) }).reason, 'object_mismatch')
+  assert.equal(ask(gen, { ...query, ref:ref(1), projectId:'project:b' }).reason, 'project_mismatch')
+  const targets = [{ ...query, projectId:'project:a' }, { ...query, object:'西站' }]
+  const response = deliverDecisions(gen, targets)
+  assert.deepEqual(response.results.map(r => r.value), ['柜1', '柜2'])
+  assert(!JSON.stringify(response).includes('unrequested'))
+  assert(!JSON.stringify(response).includes('柜3'))
+})
+
+test('opaque prose, unresolved later text and a genuine current single sentence stay distinguishable', () => {
+  const old = 'The storage box has a copper label.'
+  const later = 'Replace that label with silver.'
+  const gen = project([entry(1, old, { decisions:[old, later] }), entry(2, 'Stand on the north platform.')])
+  const output = deliverDecisions(gen, [ref(1), 'minutes:m1#D2'])
+  assert.equal(output.bytes, 0)
+  assert.equal(ask(gen, ref(1), {history:true}).text, old)
+  assert.equal(ask(gen, ref(2)).text, 'Stand on the north platform.')
+  assert.equal(ask(gen, {ref:ref(2), field:'platform'}).reason, 'field_unknown')
+  assert.equal(ask(gen, 'minutes:m2').reason, 'invalid_ref')
+  assert.equal(ask(gen, 'minutes:m2#D2').reason, 'missing_ref')
+})
+
+test('missing, conflicting, circular and cross-project edges cannot deliver current content', () => {
+  const mutate = f => {
+    const gen = project(chain.slice(0, 2))
+    const [a, b] = gen.byRef.values()
+    f(a, b, gen.byRef)
+    const result = deliverDecisions(gen, [ref(1)])
+    assert.equal(result.bytes, 0)
+    return result.results[0].reason
+  }
+  assert.equal(mutate((a,b,byRef) => byRef.delete(b.ref)), 'broken_successor')
+  assert.equal(mutate((a,b) => { b.status = 'obsolete'; b.successor = a.ref }), 'successor_cycle')
+  assert.equal(mutate(a => a.relations.push({ type:'supersededBy', ref:ref(5) })), 'conflict')
+  assert.equal(mutate((a,b) => { b.source.projectId = 'project:other' }), 'project_mismatch')
+})
+
+test('content budget is based on escaped UTF-8, preserves whole clauses and never leaks a withheld value', () => {
+  const gen = project([entry(1, 'Precise\ntext "行".'), entry(2, 'Another line.')])
+  const targets = [ref(1), ref(2)]
+  const all = deliverDecisions(gen, targets)
+  assert.equal(all.bytes, Buffer.byteLength(all.context.join('\n')))
+  assert.equal(all.context.length, 2)
+  assert.deepEqual(JSON.parse(all.context[0]).text, 'Precise\ntext "行".')
+  const smaller = deliverDecisions(gen, targets, {budget:all.bytes - 1})
+  assert.equal(smaller.results[1].reason, 'over_budget')
+  assert(!JSON.stringify(smaller).includes('Another line.'))
+  assert.deepEqual(deliverDecisions(gen, targets, {budget:all.bytes}), all)
+  assert.equal(deliverDecisions(gen, targets, {budget:0}).bytes, 0)
+})
+
+test('stale snapshots, invalidated generations and changed revision fail closed', () => {
+  const gen = project(chain)
+  const resident = { byRef:gen.byRef, header:h, valid:() => true }
+  const input = {ref:ref(1), revision:gen.byRef.get(ref(1)).revision}
+  assert.equal(ask(resident, input, {at, headEventHash:h.headEventHash}).ref, ref(13))
+  for (const options of [{version:5}, {headEventHash:'wrong'}, {workspaceId:'wrong'}, {asOf:'2027-01-01T00:00:00Z'}]) {
+    assert.throws(() => ask(gen, input, options), /snapshot_changed/)
+  }
+  assert.throws(() => ask(gen, { ...input, revision:'changed' }), /snapshot_changed/)
+  assert.throws(() => ask(gen, { ...input, headEventHash:'wrong' }), /snapshot_changed/)
+  let reads = 0
+  assert.throws(() => ask({ ...resident, valid:() => ++reads === 1 }, input), /snapshot_changed/)
+})
+
+test('a replacement must match object, field and scope inferred from the requested decision', () => {
+  const original = {object:'crate', field:'seal', scope:'west', value:'copper'}
+  const start = entry(1, JSON.stringify(original))
+  const successor = { declarations:{ supersedes:[{ decision:ref(1), by:ref(2) }] } }
+  for (const [property, reason] of [['field','field_unknown'], ['object','object_mismatch'], ['scope','scope_mismatch']]) {
+    const change = { ...original, [property]:'other', value:'hidden' }
+    const gen = project([start, entry(2, JSON.stringify(change), successor)])
+    const result = deliverDecisions(gen, [ref(1)])
+    assert.equal(result.results[0].reason, reason)
+    assert.equal(result.bytes, 0)
+    assert(!JSON.stringify(result).includes('hidden'))
+  }
+})
+
+test('a malformed or multi-field request cannot publish the entire raw assignment as a fallback', () => {
+  const gen = project([entry(1, '{"object":"K","fields":{"x":1,"x":2}}'),
+    entry(2, '{"object":"K","fields":{"x":1,"y":"secret"}}')])
+  const result = deliverDecisions(gen, [ref(1), ref(2)])
+  assert.deepEqual(result.results.map(r => r.reason), ['value_unknown','field_required'])
+  assert.equal(result.bytes, 0)
+  assert(!JSON.stringify(result).includes('secret'))
+  assert.equal(ask(gen, {ref:ref(2),field:'x'}).value, 1)
+  assert.equal(ask(gen, ref(2), { history:true }).text, '{"object":"K","fields":{"x":1,"y":"secret"}}')
+})
+
+test('a resident budget stays binding and duplicate targets fit once in context', () => {
+  const gen = project(chain)
+  const once = deliverDecisions(gen, [query])
+  const duplex = deliverDecisions(gen, [query, ref(1)], {budget:once.bytes})
+  assert.deepEqual(duplex.context, once.context)
+  assert.equal(duplex.results.length, 2)
+  assert.deepEqual(duplex.results.map(r => r.value), ['柜13', '柜13'])
+  const resident = { byRef:gen.byRef, header:{ ...h, perPromptBytes:once.bytes - 1 }, valid:() => true }
+  assert.equal(ask(resident, query, { budget:10000, at }).status, 'withheld')
+})
+
+test('literal candidate coverage is distinct from business value delivery', async () => {
+  const { preferNativeDecisions, createRecallIndex } = await import('../engine/global-recall.mjs')
+  const { compareRecall } = await import('../engine/recall-comparison.mjs')
+  const view = project([entry(1, 'NODE-177 first'), entry(2, 'NODE-177 second')])
+  const gen = { ...view, header: { perPromptBytes: 1600 } }
+  const request = { query: 'NODE-177', limit: 8, head: view.head }
+  assert.equal(preferNativeDecisions(gen, request), true)
+  assert.equal(preferNativeDecisions(gen, { ...request, query: 'plain question' }), false)
+  const index = createRecallIndex(view)
+  assert.equal(compareRecall(index, request, { head: 'prior' }).fallback, 'model_unavailable_or_stale')
+  const arms = compareRecall(index, request, { head: view.head, abstain: true })
+  assert.equal(arms.fusion.refs.length, 0)
+  assert.equal(arms.supplement.refs.length, 2)
+})

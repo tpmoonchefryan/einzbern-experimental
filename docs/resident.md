@@ -93,7 +93,7 @@ W 仅重试只读的草稿建议。快照失效、索引构建中和部分短暂
 以下仅适用于默认设备目录和已安装的匹配版本。模型由 Mana 随引擎获取，推理代码由已校验的引擎提供。使用专门的测试设备时不应接管日用的登录启动项。
 
 ```sh
-runtime="$HOME/.einzbern/engine/6.0.0-experimental.6/emx"
+runtime="$HOME/.einzbern/engine/6.0.0-experimental.7/emx"
 node "$runtime/scripts/models.mjs" status
 node "$runtime/scripts/models.mjs" verify
 ```

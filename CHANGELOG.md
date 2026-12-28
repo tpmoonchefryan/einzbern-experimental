@@ -1,5 +1,12 @@
 # Einzbern Experimental
 
+## 6.0.0-experimental.7 (local development, unsigned)
+
+- Resolve current decisions, fields and explicit historical requests from a verified library snapshot.
+- Inspect custom variables and work relationships with independent read-only commands.
+- Use one prompt navigation event on supported hosts. Read conditional rules only when needed.
+- Keep answer, receipt, action and correction evidence separate in optional local observations.
+
 ## 6.0.0-experimental.6 (local development, unsigned)
 
 - Search the connected library across projects. Include project entities and unassigned knowledge. Resolve a single registered library for read-only recall from an unregistered directory.
