@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { deviceHome } from '../.baselines/einzbern/dist/build/packages/core/src/device-home.js'
 import { gateFileSha256 } from '../.baselines/einzbern/dist/build/packages/core/src/gate-reuse.js'
 import { listGates } from '../.baselines/einzbern/dist/build/packages/core/src/gates-config.js'
 import { gateAppliesTo, gateBaseCommit, gateRootBinding, gateRootBindings, gateSourcePaths, planGates, resolveGateRoot } from '../.baselines/einzbern/dist/build/packages/core/src/gates-plan.js'
@@ -11,9 +12,10 @@ import { projectReferenceKey } from '../.baselines/einzbern/dist/build/packages/
 import { localProbeTimeout } from '../.baselines/einzbern/dist/build/packages/core/src/io-policy.js'
 import { minutesView, parseDecisionAddress } from '../.baselines/einzbern/dist/build/packages/core/src/minutes.js'
 import { pathIsInside } from '../.baselines/einzbern/dist/build/packages/core/src/path-containment.js'
-import { registeredProjectSnapshot, workProjectContexts } from '../.baselines/einzbern/dist/build/packages/core/src/project-chain.js'
+import { projectTargetHandoff, registeredProjectSnapshot, workProjectContexts } from '../.baselines/einzbern/dist/build/packages/core/src/project-chain.js'
 import { scopedWorkspaceState } from '../.baselines/einzbern/dist/build/packages/core/src/project-scope.js'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
+import { workContentContext } from '../.baselines/einzbern/dist/build/packages/core/src/work-content-context.js'
 import { WORK_GATES_KEY, workGates, workSubjectKeys } from '../.baselines/einzbern/dist/build/packages/core/src/work-gates.js'
 import { verifyWriteAuthorization } from '../.baselines/einzbern/dist/build/packages/core/src/write-authorization.js'
 import { validateWorkspace } from '../.baselines/einzbern/dist/build/packages/core/src/workspace.js'
@@ -21,6 +23,8 @@ import { canonicalJson, canonicalSha256 } from '../.baselines/einzbern/dist/buil
 import { RUNTIME_CAPACITY } from '../.baselines/einzbern/dist/build/scripts/lib/runtime-capacity.mjs'
 import { selectGateScope, verifyGateRoots } from './gate-scope.mjs'
 import { checkpoint, checkedRun, readCheckpoint, recordReceipt } from './gate-receipt.mjs'
+import { gateProfile, profileContext } from './gate-profile.mjs'
+import { sourceProof } from './identity.mjs'
 
 function refuse(reasonCode, remedy, details = {}) {
   throw Object.assign(new Error(remedy), { reasonCode, details: { ...details, remedy } })
@@ -98,6 +102,7 @@ const keyOf = ref => typeof ref === 'string' ? ref : ref.key
 const nameOf = ref => typeof ref === 'string' ? ref : ref.name
 
 function declarations(view, row, allRows) {
+  if (row?.profile) return row.profile.gates
   const available = listGates(view)
   const mapped = new Set(allRows.flatMap(entry => entry.gates.map(keyOf)))
   if (!row?.gates.length || new Set(row.gates.map(keyOf)).size !== row.gates.length ||
@@ -119,6 +124,8 @@ function explicitBindings(view, row, subjects) {
     const explicit = { ...gate, required: false }
     for (const subject of subjects) {
       if (!gateAppliesTo(explicit, subject.workId, subject)) continue
+      if (row.profile && !row.profile.gates.some(entry => canonicalSha256(entry) === canonicalSha256(gate)))
+        missing({ projectId: view.configurationProjectId, gate: gate.name, workId: subject.workId })
       if (!selected.has(gate.name) || (subject.gates.includes(gate.name) && selected.get(gate.name) !== gate.name))
         missing({ projectId: view.configurationProjectId, gate: gate.name, workId: subject.workId })
     }
@@ -166,7 +173,36 @@ function workIdentity(work, selection) {
 
 function inventory(entries, approved) {
   return entries.filter(entry => entry.gitRemote && approved.some(ref => same(ref, entry)))
-    .map(entry => ({ repository: entry.gitRemote, projectPath: entry.projectPath }))
+    .map(entry => ({ ...referenceOf(entry), repository: entry.gitRemote, projectPath: entry.projectPath }))
+}
+
+// One request can contain many Stories from the same approved initiative.
+// Reuse a validated library only while its in-process source proof is live.
+// Unsupported volumes or changed files go through full validation again.
+async function currentLibrary(expected, batch) {
+  const path = expected.library.libraryRoot
+  if (batch?.source === expected && batch.proof()) return expected
+  const proof = batch && await sourceProof({ libraryPath: path, entry: { projectPath: path } }, deviceHome()).catch(() => null)
+  const source = await validateWorkspace(path)
+  if (source.headEventHash !== expected.headEventHash || source.metadata.workspaceId !== expected.metadata.workspaceId ||
+      source.version !== expected.version) stale()
+  if (proof?.()) Object.assign(batch, { source: expected, proof })
+  return expected
+}
+
+async function targetContexts(state, input) {
+  const workId = input.workIds[0]
+  const { batch } = input
+  if (!batch?.contexts) {
+    const { contexts } = await workProjectContexts(state, workId)
+    if (batch) batch.contexts = contexts
+    return contexts
+  }
+  // The context is project-local. Its handoff, including inherited content,
+  // must still be generated for this Story and revision.
+  const workContent = workContentContext(state, workId)
+  const work = { workId, workRevision: workContent.workRevision, workContent }
+  return batch.contexts.map(context => ({ ...context, handoff: projectTargetHandoff(work, context) }))
 }
 
 async function components(state, input, rows, owner) {
@@ -174,7 +210,7 @@ async function components(state, input, rows, owner) {
   const reference = { libraryId: state.metadata.workspaceId, projectId: owner }
   const entries = (await readRegistry()).entries
   const args = { ...reference, work: input.work, workIds: input.workIds, release: input.release,
-    minutes: minutesView(state, 'valid').filter(record => record.decidedBy?.some(id => id.startsWith('owner:'))) }
+    minutes: input.batch?.minutes ?? minutesView(state, 'valid').filter(record => record.decidedBy?.some(id => id.startsWith('owner:'))) }
   // No repository discovery or gate digest may precede this selection.
   const involvedProjects = input.workIds.length
     ? input.work.find(item => item.id === input.workIds[0])?.involvedProjects?.targets
@@ -187,24 +223,24 @@ async function components(state, input, rows, owner) {
   for (const root of selection.roots)
     if (!inventory(entries, allowed).some(entry => entry.projectPath === root.projectPath && entry.repository === root.repository))
       refuse('GATES_REPOSITORY_MISMATCH', 'Register each candidate for its approved project.')
-  const parts = [{ reference, selection, view: native, binding: row, source: state }]
+  const parts = [{ reference, selection, view: native, binding: row, source: state, batch: input.batch }]
   if (!input.workIds.length) return parts
 
   const involved = selection.targets.filter(ref => !same(ref, reference))
   if (!involved.length) return parts
-  const result = await workProjectContexts(state, input.workIds[0])
+  const contexts = await targetContexts(state, input)
   for (const target of involved) {
-    const context = result.contexts.find(entry => same(entry.reference, target))
+    const binding = row.targets.find(ref => same(ref, target))
+    const context = profileContext(contexts.find(entry => same(entry.reference, target)), binding)
     if (!context?.readiness?.gates?.ready || !context.libraryPath || !context.handoff)
       missing({ ...target, reason: context?.status ?? 'target-unavailable' })
     const registered = await registeredProjectSnapshot(target, { current: state })
     if (!registered.state || !same(registered.reference, target)) missing(target)
-    const source = await validateWorkspace(context.libraryPath)
+    const source = binding.profile ? await currentLibrary(registered.state, input.batch) : await validateWorkspace(context.libraryPath)
     if (source.metadata.workspaceId !== target.libraryId || source.version !== context.version ||
-        source.headEventHash !== registered.state.headEventHash)
+        source.headEventHash !== registered.state.headEventHash || registered.root !== context.libraryPath)
       refuse('GATES_TARGET_CHANGED', 'Resolve the target library and project again.')
     const view = scopedWorkspaceState(source, target.projectId)
-    const binding = row.targets.find(ref => same(ref, target))
     // The owner has already checked every explicit inherited name. The
     // native involved-project path evaluates only names declared there.
     explicitBindings(view, binding, selection.subjects)
@@ -220,7 +256,7 @@ async function components(state, input, rows, owner) {
     })
     const selected = selectGateScope({ ...args, work, scopes: bindings(rows, view, owner, target),
       candidates: inventory(registered.entries, [target]) })
-    parts.push({ reference: target, selection: { ...selected, ...target }, view, binding, source, context })
+    parts.push({ reference: target, selection: { ...selected, ...target }, view, binding, source, context, batch: input.batch })
   }
   return parts
 }
@@ -275,15 +311,40 @@ async function sourceSnapshot(verified, plan, resolution) {
   return { treeDigest, sourceDigest, snapshot: canonicalSha256({ verified, treeDigest, sourceDigest }) }
 }
 
+function currentCandidates(part, projectRoot, entries) {
+  const { reference, selection, source, binding } = part
+  const approved = [reference, ...selection.targets]
+  if (binding.profile) {
+    const registered = entries.filter(entry => approved.some(ref => same(ref, entry)))
+    if (registeredRoot(part, registered) !== projectRoot ||
+        registered.some(entry => entry.libraryPath !== source.library.libraryRoot))
+      refuse('GATES_PROJECT_UNKNOWN', 'Use the exact registered project and library for this candidate.', reference)
+  }
+  return inventory(entries, approved)
+}
+
+// The coordination project can itself have several registrations. A root
+// must account for every selected worktree at its approved relative path,
+// including during transitions without an explicit --project.
+function registeredRoot({ reference, selection }, entries) {
+  const matches = entries.filter(entry => same(reference, entry) &&
+    selection.roots.every(root => resolve(entry.projectPath, root.root) === root.projectPath))
+  if (matches.length !== 1)
+    refuse('GATES_PROJECT_UNKNOWN', 'Register one owning directory containing the exact approved roots.', reference)
+  return matches[0].projectPath
+}
+
 async function preparePart(part, input) {
   const { selection, reference, context, binding, view } = part
   const { roots, gates, release, workIds, subjects } = selection
   const repositoryBound = gates.filter(gate => gate.enabled).every(gate => gate.repository !== undefined)
   let project = input.project
   if (context) project = repositoryBound ? roots[0].projectPath : roots.find(root => root.root === '.')?.projectPath
+  if (binding.profile && project === undefined) project = registeredRoot(part, (await readRegistry()).entries)
   const library = gateView(view, gates)
   const projectRoot = await input.gatesProjectRoot(reference.libraryId, project, reference.projectId, library)
-  const verified = await verifyGateRoots(selection, { projectRoot })
+  const candidates = binding.profile && currentCandidates(part, projectRoot, (await readRegistry()).entries)
+  const verified = await verifyGateRoots(selection, { projectRoot, candidates })
   const resolution = { ...reference, rootBindings: gateRootBindings(gates.filter(gate => gate.enabled)) }
   const baseByRoot = Object.create(null)
   for (const { root } of roots) {
@@ -301,32 +362,35 @@ async function preparePart(part, input) {
   if (!plan.gates.length || plan.unknownGates?.length) missing(reference)
   const { treeDigest, sourceDigest, snapshot } = await sourceSnapshot(verified, plan, resolution)
   const source = { gates, verified, baseByRoot: { ...baseByRoot }, treeDigest, sourceDigest, plan,
-    settings: context?.settings ?? view.settings, config: view.configRecords.filter(row => row.collection !== 'gate' && row.key !== 'gate.scopes') }
+    settings: context?.settings ?? view.settings, config: view.configRecords.filter(row =>
+      row.collection !== 'gate' && row.key !== 'gate.scopes' && !(row.collection === 'variable' && row.key.startsWith('gate.profile.'))) }
   const handoff = context && { ...context.handoff, projectRoot,
     repository: context.repositoryContexts.find(repo => repo.projectPath === projectRoot)?.binding ?? null }
-  const candidates = verified.map(({ root, repository, head, branch }) =>
-    ({ root, repository, head, branch, base: baseByRoot[root] }))
+  const identities = verified.map(({ root, repository, head, branch, libraryId, projectId, projectPath, clean }) =>
+    ({ root, repository, head, branch, base: baseByRoot[root], ...clean && { libraryId, projectId, projectPath, clean } }))
   const evidence = { ...reference, digest: canonicalSha256(source), treeDigest, sourceDigest,
-    declarationsDigest: plan.declarationsDigest, candidates }
+    declarationsDigest: plan.declarationsDigest, candidates: identities,
+    ...binding.profile && { profileRef: binding.mapRef, profileDigest: canonicalSha256(binding.profile) } }
   return { ...part, plan, library, resolution, snapshot, evidence, handoff }
 }
 
-async function recheck(parts) {
+async function recheck(parts, beforeCommand = false) {
   const entries = (await readRegistry()).entries
   const checked = new Set()
   for (const part of parts) {
     const { selection, plan, resolution, source } = part
     const path = source.library.libraryRoot
     if (!checked.has(path)) {
-      if ((await validateWorkspace(path)).headEventHash !== source.headEventHash) stale()
+      await currentLibrary(source, part.batch)
       checked.add(path)
     }
-    for (const root of selection.roots) {
-      const candidates = inventory(entries, [part.reference, ...selection.targets]).filter(e => e.repository === root.repository)
-      if (candidates.length !== 1 || candidates[0].projectPath !== root.projectPath) stale()
+    const candidates = currentCandidates(part, plan.projectRoot, entries)
+    if (!part.binding.profile) for (const root of selection.roots) {
+      const matches = candidates.filter(e => e.repository === root.repository)
+      if (matches.length !== 1 || matches[0].projectPath !== root.projectPath) stale()
     }
-    const verified = await verifyGateRoots(selection, { projectRoot: plan.projectRoot })
-    if ((await sourceSnapshot(verified, plan, resolution)).snapshot !== part.snapshot) stale()
+    const verified = await verifyGateRoots(selection, { projectRoot: plan.projectRoot, candidates })
+    if (!beforeCommand && (await sourceSnapshot(verified, plan, resolution)).snapshot !== part.snapshot) stale()
   }
 }
 
@@ -357,6 +421,10 @@ async function operation(state, input, rows, owner, initial) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_(DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|INDEX_FILE|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE)$/u.test(name)))
     if (handoff) env.EINZBERN_PROJECT_CONTEXT = canonicalJson(handoff)
     const options = { ...reference, env }
+    if (part.binding.profile) options.verifyScope = async (root, cwd) => {
+      if (part.selection.roots.find(item => item.root === root)?.projectPath !== cwd) stale()
+      await recheck(parts, true)
+    }
     const common = { ...reference, projectRoot: plan.projectRoot, workIds: plan.workIds, gateScope,
       ...handoff && !previous ? { reference, workId, workRevision: handoff.workRevision, handoff } : {} }
     if (previous) {
@@ -390,8 +458,10 @@ async function operation(state, input, rows, owner, initial) {
 
 export async function scopedGates(state, options) {
   const input = { work: state.work, release: false, ...options }
-  const map = await mapping(state, input)
+  const profile = await gateProfile(state, input)
+  const map = profile ?? await mapping(state, input)
   if (!map) return null
+  if (profile) input.batch = { minutes: profile.minutes }
   if (!input.assertDoneGates && !input.release && !input.base)
     refuse('GATES_BASE_REQUIRED', 'Supply an explicit Git base or request a release plan.')
   const { owner, rows } = map

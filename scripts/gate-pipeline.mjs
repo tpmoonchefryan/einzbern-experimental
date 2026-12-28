@@ -11,7 +11,7 @@ export function gatePipeline(source) {
   const before = (anchor, more) => patch(anchor, more + anchor)
 
   // This is after --checks-from, before both the involved and workless paths.
-  const configured = 'state.configRecords.some(row => row.collection === "variable" && row.key === "gate.scopes")'
+  const configured = 'state.configRecords.some(row => row.collection === "variable" && (row.key === "gate.scopes" || row.key.startsWith("gate.profile.")))'
   before('const targets = await withLocalGateExecution(values, (executeRun) => workGateTargets(native, values, execute, executeRun));', `
     if (${configured.replace('state.', 'native.')}) {
         const { scopedGates } = await import('../emx/engine/gate-pipeline.mjs')
@@ -24,6 +24,22 @@ export function gatePipeline(source) {
         if (result !== null) return { targets: result }
     }
     `)
+
+  // Both context APIs must include the scoped declaration status before
+  // taking the admission digest or rendering a handoff. The native project
+  // reader continues to resolve registrations and all other settings.
+  before('async function workProjectContexts(state, workId, home, executionRequest) {', `
+async function gateProjectTarget(state, workId, reference, home, execution) {
+    const context = await resolveProjectTargetFromSnapshot(reference, home, new Set(), execution);
+    if (!state.configRecords.some(row => row.collection === 'variable' && row.key.startsWith('gate.profile.'))) return context;
+    const { profileTarget } = await import('../emx/engine/gate-profile.mjs');
+    return profileTarget(state, workId, context);
+}
+`)
+  patch('return await resolveProjectTargetFromSnapshot(reference, snapshot.home, new Set(), execution);',
+    'return await gateProjectTarget(state, workId, reference, snapshot.home, execution);')
+  patch('involvedProjects.targets.map((reference) => resolveProjectTargetFromSnapshot(reference, home, new Set(), execution))',
+    'involvedProjects.targets.map((reference) => gateProjectTarget(state, workId, reference, home, execution))')
 
   // Single and batch validation must report an illegal transition before
   // attempting to resolve a possibly absent repository. Preview the same
@@ -103,6 +119,8 @@ export function gatePipeline(source) {
   before('if (outputFd !== undefined) {\n                (0, node_fs_1.writeFileSync)(outputFd, chunk);',
     'capture?.update(chunk);\n            ')
   const launch = 'const outcome = await runGateProcess(command, cwd, gateTimeoutMs(timeoutMs, gate, gateEnvironment), outputBytes, gateEnvironment, raw?.fd);'
+  before('const startedAt = new Date().toISOString();\n            const started = performance.now();',
+    'await options.verifyScope?.(gate.root, cwd);\n            ')
   patch(launch, `const capture = context.gateScope && context.gateScope !== 'evidence-only'
                 ? (0, node_crypto_1.createHash)('sha256') : undefined;
             ` + launch.replace('raw?.fd);', 'raw?.fd, capture);') + `

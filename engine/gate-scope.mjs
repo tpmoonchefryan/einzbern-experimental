@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { checkGateDeclaration, isGateName } from '../.baselines/einzbern/dist/build/packages/core/src/gates-config.js'
@@ -122,12 +123,16 @@ function declarations(scope, subjects, release) {
   return gates
 }
 
-function candidateRoots(scope, gates, candidates) {
+function candidateRoots(scope, gates, targets, candidates) {
   const enabled = gates.filter(gate => gate.enabled)
   const keys = new Set(enabled.map(gateRootKey))
   if (!Array.isArray(scope.roots) || keys.size !== scope.roots.length)
     refuse('GATES_SCOPE_ROOTS_INVALID', 'Bind every enabled root, including release-only roots, to its candidate.')
-  return [...keys].map(root => {
+  // Legacy mappings have no project pins and retain the single-checkout rule.
+  // Never accept a partially upgraded set of roots as a legacy mapping.
+  const pinned = scope.roots.some(row => row && typeof row === 'object' &&
+    ('clean' in row || 'libraryId' in row || 'projectId' in row))
+  const roots = [...keys].map(root => {
     const matches = scope.roots.filter(entry => entry?.root === root)
     const expected = matches[0]
     if (matches.length !== 1 || typeof expected.repository !== 'string' ||
@@ -139,6 +144,15 @@ function candidateRoots(scope, gates, candidates) {
         typeof expected.head !== 'string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(expected.head) ||
         (expected.branch != null && (typeof expected.branch !== 'string' || !/^refs\/heads\/\S+$/u.test(expected.branch))))
       refuse('GATES_SCOPE_ROOTS_INVALID', 'Bind this root to an exact repository and immutable candidate commit.', { root })
+    const { repository, head, branch, libraryId, projectId } = expected
+    if (pinned && (expected.clean !== true || !branch ||
+        !targets.some(target => target.libraryId === libraryId && target.projectId === projectId)))
+      refuse('GATES_SCOPE_ROOTS_INVALID', 'Pin each clean checkout to a branch and an approved involved project.', { root })
+    return { root, repository, head, ...(branch === undefined ? {} : { branch }),
+      ...pinned ? { libraryId, projectId, clean: true } : {} }
+  })
+  return roots.map(expected => {
+    if (pinned) return { ...expected, projectPath: pinnedCheckout(expected, candidates) }
     const { repository, head, branch } = expected
     const registered = Array.isArray(candidates) ? candidates.filter(entry => entry?.repository === repository) : []
     if (registered.length > 1)
@@ -149,13 +163,13 @@ function candidateRoots(scope, gates, candidates) {
     if ((candidate.head !== undefined && candidate.head !== head) ||
         (candidate.branch !== undefined && branch !== undefined && candidate.branch !== branch))
       refuse('GATES_CANDIDATE_MISMATCH', 'Refresh the selected checkout and candidate commit.', { repository })
-    return { root, repository, head, ...(branch === undefined ? {} : { branch }), projectPath: candidate.projectPath }
+    return { ...expected, projectPath: candidate.projectPath }
   })
 }
 
 // Inputs are from the current work library, its valid minutes view, approved
 // scope bindings and the device's candidate inventory. They are not CLI overrides.
-// No path resolution, declaration digest, Git command or checkpoint read here.
+// Finish choosing and authorizing the scope before probing any of its checkouts.
 export function selectGateScope({ libraryId, projectId, work, workIds, release = false, minutes, scopes, candidates }) {
   if (!Array.isArray(scopes) || !scopes.length || !Array.isArray(work) ||
       !Array.isArray(workIds) || typeof release !== 'boolean')
@@ -187,27 +201,95 @@ export function selectGateScope({ libraryId, projectId, work, workIds, release =
     gates: [...new Set([record, ...ancestors].flatMap(workGates))].sort(),
   }))
   const gates = declarations(scope, subjects, release)
-  const roots = candidateRoots(scope, gates, candidates)
+  const roots = candidateRoots(scope, gates, targets, candidates)
   return frozen({ id: scope.id, projectId: scope.projectId, libraryId, anchorId: scope.anchorId,
     sourceRef: scope.sourceRef, targets, workIds: ids, release, gates, roots, subjects })
 }
 
 // The registry discovery helpers inherit GIT_DIR and GIT_WORK_TREE. A hook
 // could otherwise supply a different checkout's remote for this candidate.
-function checkoutIdentity(directory) {
+function checkoutGit(directory) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+  env.GIT_NO_LAZY_FETCH = '1'
+  env.GIT_TERMINAL_PROMPT = '0'
   const timeout = localProbeTimeout()
-  const git = (...args) => execFileSync('git', ['--no-optional-locks', '-C', directory, ...args],
-    { env, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  return (...args) => execFileSync('git', ['--no-optional-locks', '-C', directory, ...args],
+    { env, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\n$/u, '')
+}
+
+function checkoutIdentity(directory, pinned = false) {
+  const git = checkoutGit(directory)
   try {
-    const top = git('rev-parse', '--show-toplevel')
+    const [top, head, branch] = git('rev-parse', '--show-toplevel',
+      ...pinned ? ['HEAD', '--symbolic-full-name', 'HEAD'] : []).split('\n')
     const names = git('remote').split('\n').filter(Boolean)
     const name = names.includes('origin') ? 'origin' : names.sort(compareCanonicalText)[0]
-    if (top && name) return { top, repository: normalizeGitRemote(git('remote', 'get-url', name)) }
+    if (!top || !name) return null
+    const repository = normalizeGitRemote(git('remote', 'get-url', name))
+    if (!pinned) return { top, repository }
+    // An inherited parent checkout or a copied .git pointer is not an
+    // independent registered worktree. Check Git's own physical inventory.
+    const trees = git('worktree', 'list', '--porcelain', '-z').split('\0\0').map(row => row.split('\0'))
+    const matches = trees.filter(([path]) => path === 'worktree ' + directory)
+    const reference = branch === 'HEAD' ? 'detached' : 'branch ' + branch
+    if (matches.length !== 1 || !matches[0].includes('HEAD ' + head) || !matches[0].includes(reference)) return null
+    return { top, repository, head, branch }
   } catch {
     // No verifiable local Git identity. The caller reports the affected root.
   }
   return null
+}
+
+function requireClean(projectPath, repository) {
+  const git = checkoutGit(projectPath)
+  try {
+    const changes = git('-c', 'core.fsmonitor=false', '-c', 'core.filemode=true',
+      'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')
+    // A clean status alone cannot attest files hidden by skip-worktree or
+    // assume-unchanged. The pinned candidate must have a fully visible index.
+    const tracked = git('ls-files', '--cached', '-v', '-z').split('\0')
+    if (!changes && tracked.every(entry => !entry || entry.startsWith('H '))) return
+  } catch {
+    refuse('GATES_GIT_UNAVAILABLE', 'Check the complete Git worktree and index before verification.', { repository })
+  }
+  refuse('GATES_CANDIDATE_DIRTY', 'Restore a clean, fully checked out candidate and its index.', { repository })
+}
+
+function pinnedCheckout(expected, candidates) {
+  const { libraryId, projectId, repository, head, branch } = expected
+  const registered = Array.isArray(candidates) ? candidates.filter(entry => entry?.repository === repository &&
+    entry.libraryId === libraryId && entry.projectId === projectId) : []
+  if (!registered.length)
+    refuse('GATES_REPOSITORY_MISSING', 'Register the repository for its approved project.', { repository, projectId })
+  const matches = []
+  const paths = new Set()
+  for (const entry of registered) {
+    const { projectPath } = entry
+    if (typeof projectPath !== 'string' || !isAbsolute(projectPath) || resolve(projectPath) !== projectPath)
+      refuse('GATES_REPOSITORY_MISMATCH', 'Register a canonical absolute checkout path.', { repository })
+    if (paths.has(projectPath))
+      refuse('GATES_REPOSITORY_AMBIGUOUS', 'Resolve the duplicate checkout registration.', { repository })
+    paths.add(projectPath)
+    let physical
+    try {
+      physical = realpathSync(projectPath)
+    } catch {
+      refuse('GATES_REPOSITORY_MISSING', 'Restore the registered checkout before resolving this candidate.', { repository })
+    }
+    const identity = physical === projectPath && checkoutIdentity(projectPath, true)
+    if (identity?.top !== projectPath || identity.repository !== repository)
+      refuse('GATES_REPOSITORY_MISMATCH', 'Verify each registered worktree root and its remote.', { repository })
+    if ((entry.head !== undefined && entry.head !== identity.head) ||
+        (entry.branch !== undefined && entry.branch !== identity.branch))
+      refuse('GATES_CANDIDATE_MISMATCH', 'Refresh the stale checkout identity in the inventory.', { repository })
+    if (identity.head === head && identity.branch === branch) matches.push(projectPath)
+  }
+  if (!matches.length)
+    refuse('GATES_CANDIDATE_MISMATCH', 'Restore the approved commit and branch.', { repository })
+  if (matches.length > 1)
+    refuse('GATES_REPOSITORY_AMBIGUOUS', 'Resolve multiple registered checkouts of the approved commit and branch.', { repository })
+  requireClean(matches[0], repository)
+  return matches[0]
 }
 
 async function checkedDirectory(project, expected, binding, options) {
@@ -232,7 +314,7 @@ async function checkedDirectory(project, expected, binding, options) {
 
 // Resolve the exact same root keys as the native planner, including legacy
 // relative roots. A matching remote alone cannot distinguish two worktrees.
-export async function verifyGateRoots(selection, { projectRoot, deviceHome } = {}) {
+export async function verifyGateRoots(selection, { projectRoot, deviceHome, candidates } = {}) {
   const { libraryId, projectId, gates, roots } = selection
   let project
   try {
@@ -240,12 +322,23 @@ export async function verifyGateRoots(selection, { projectRoot, deviceHome } = {
   } catch {
     refuse('GATES_ROOT_INVALID', 'Select the project directory containing the approved roots.')
   }
+  if (roots.some(root => root.clean) && project !== projectRoot)
+    refuse('GATES_ROOT_INVALID', 'Use the canonical registered project directory for this candidate.')
   const bindings = gateRootBindings(gates.filter(gate => gate.enabled))
   const verified = []
   for (const expected of roots) {
     const { root, repository } = expected
     const binding = Object.hasOwn(bindings, root) ? bindings[root] : undefined
     const { directory, projectPath } = await checkedDirectory(project, expected, binding, { libraryId, projectId, deviceHome })
+    if (expected.clean) {
+      // Recompute uniqueness from the current inventory. A second matching
+      // worktree or a move to a different checkout invalidates the plan.
+      if (directory !== projectPath || projectPath !== expected.projectPath ||
+          pinnedCheckout(expected, candidates) !== projectPath)
+        refuse('GATES_REPOSITORY_MISMATCH', 'Use the selected registered worktree itself as the command root.', { root, repository })
+      verified.push({ ...expected })
+      continue
+    }
     const identity = checkoutIdentity(directory)
     if (identity?.repository !== repository || await realpath(identity.top) !== projectPath)
       refuse('GATES_REPOSITORY_MISMATCH', 'Verify the worktree, root and remote against the approved candidate.', { root, repository })

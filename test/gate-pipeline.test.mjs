@@ -8,6 +8,7 @@ import test from 'node:test'
 import { runCli } from '../.baselines/einzbern/dist/build/packages/cli/src/index.js'
 import { declareChainIdentity } from '../.baselines/einzbern/dist/build/packages/core/src/project-chain.js'
 import { setConfigRecord } from '../.baselines/einzbern/dist/build/packages/core/src/config-records.js'
+import { canonicalSha256, compareCanonicalText } from '../.baselines/einzbern/dist/build/packages/protocol/src/index.js'
 import { bundleEntry } from '../.baselines/einzbern/scripts/lib/bundle.mjs'
 import { gatePipeline } from '../scripts/gate-pipeline.mjs'
 import { gateFixture } from '../eval/gate-scope-fixtures.mjs'
@@ -54,11 +55,11 @@ async function fixture(t, kind, { shared = false } = {}) {
       process.env = previous
     }
   }
-  function cli(verb, args, reasonCode) {
+  function cli(verb, args, reasonCode, cwd = projectRoot) {
     const flags = [verb, '--workspace', workspace, ...args]
-    if (!['work-show', 'gates-plan'].includes(verb)) flags.push('--at', clock())
+    if (!['work-show', 'work-project-context', 'gates-config-list', 'gates-plan'].includes(verb)) flags.push('--at', clock())
     const child = spawnSync(process.execPath, [entry, ...flags], {
-      cwd: projectRoot, env, encoding: 'utf8', timeout: 45_000, maxBuffer: 16 * 1024 * 1024,
+      cwd, env, encoding: 'utf8', timeout: 45_000, maxBuffer: 16 * 1024 * 1024,
     })
     if (child.error) throw child.error
     if (process.env.GATE_PIPELINE_LOG) appendFileSync(process.env.GATE_PIPELINE_LOG,
@@ -596,4 +597,163 @@ test('a later command cannot replace or remove prior raw or reused output before
     assert.equal(gates('plan', [story], base).library[0].verification[0].action, 'run')
   }
   assert.equal(f.cli('work-show', ['--id', story]).record.status, 'pending-validate')
+})
+
+async function sharedProfiles(t) {
+  const f = await fixture(t, 'experimental', { shared: true })
+  const { id, anchorId, sourceRef } = f.selected
+  const owner = { libraryId: f.reference.libraryId, projectId: f.flags[1] }
+  const field = 'gate.profile.' + anchorId.slice(5)
+  const config = { schemaVersion: 'einzbern.gate-profile.v1', field, id, anchorId, sourceRef }
+  const native = project => f.cli('gates-config-list', ['--project-id', project.projectId]).records
+    .sort((a, b) => compareCanonicalText(a.name, b.name))
+  const versions = new Map([[owner, [f.map]], [f.reference, []]])
+  const select = (project, ref) => ref
+    ? f.setup('variable-set', f.workspace, '--project-id', project.projectId, '--name', field, '--type', 'string', '--value', ref)
+    : f.setup('variable-remove', f.workspace, '--project-id', project.projectId, '--name', field)
+  const write = async (project, profile, actor = 'owner:governance') => {
+    const previous = versions.get(project)
+    const file = join(f.projectRoot, token() + '.json')
+    writeFileSync(file, JSON.stringify([JSON.stringify(profile)]))
+    const decision = await f.setup('minutes-record', f.workspace, '--project-id', project.projectId,
+      '--external-key', 'M-' + token(), '--title', 'Independent declarations', '--summary', 'Verify the shared worktrees',
+      '--decisions-file', file, '--decided-by', actor, ...previous.length ? ['--coexists', previous.join(',')] : [],
+      ...project === owner ? ['--work-ids', anchorId] : [])
+    const ref = decision.ids.find(key => key.startsWith('minutes:')) + '#D1'
+    previous.push(ref)
+    await select(project, ref)
+    return ref
+  }
+  const context = id => f.cli('work-project-context', ['--id', id]).contexts[0]
+  await f.setup('variable-remove', f.workspace, ...f.flags, '--name', 'gate.scopes')
+  await f.setup('gates-config-set', f.workspace, ...f.flags, '--name', 'unrelated:product', '--release-only', 'true')
+  const roots = f.selected.roots.map(row => ({ ...row, ...f.reference, clean: true }))
+  const gate = (name, root, order, releaseOnly = false) => ({
+    root, name, order, releaseOnly, covers: ['**'], enabled: true, required: true, command: f.command(name),
+  })
+  const target = { ...config, nativeDigest: canonicalSha256(native(f.reference)), owner,
+    roots: [{ ...roots[0], root: '.' }], gates: [gate('target:engine', '.', 1)] }
+  const old = native(owner)
+  const source = { ...config, nativeDigest: canonicalSha256(old), roots,
+    gates: [gate('experimental:engine', roots[0].root, 1), gate('experimental:helper', roots[1].root, 2),
+      gate('experimental:release', roots[1].root, 3, true)] }
+  const configure = async () => {
+    const profileRef = await write(f.reference, target)
+    source.targets = [{ ...f.reference, profileRef }]
+    const mapRef = await write(owner, source)
+    return { mapRef, profileRef }
+  }
+  return { ...f, targetProfile: target, source, owner, context, select, write, native, old, configure }
+}
+
+test('shared initiative profiles verify registered checkouts and both approvals without changing native requests', async t => {
+  const f = await sharedProfiles(t)
+  const { story, other, gates, source, owner, context } = f
+  const oldChain = await f.create('Initiative')
+  const oldStory = await f.create('Story', await f.create('Epic', oldChain))
+  const legacy = () => gates('plan', [oldStory], base)
+  const old = legacy()
+  assert.equal(old.ok, false)
+  assert.deepEqual(context(story).readiness.gates.missing, ['gate.declarations'])
+  for (const [index, path] of f.paths.entries()) {
+    const previous = join(f.projectRoot, token())
+    actualGit(f.projectRoot, 'clone', '--quiet', '--local', path, previous)
+    actualGit(previous, 'remote', 'set-url', 'origin', 'https://' + source.roots[index].repository + '.git')
+    actualGit(previous, 'switch', '--quiet', '-c', 'prior')
+    await f.register(previous, f.workspace, f.targetId)
+  }
+  const { mapRef, profileRef } = await f.configure()
+  assert.deepEqual(f.native(owner), f.old)
+  assert.deepEqual(f.native(f.reference), [])
+  const anotherRoot = join(f.projectRoot, token())
+  mkdirSync(anotherRoot)
+  await f.register(anotherRoot, f.workspace, owner.projectId)
+  gates('plan', [story], [...base, '--project', anotherRoot], 'GATES_PROJECT_UNKNOWN')
+  const inferred = f.cli('gates-plan', ['--work-id', story, ...base], undefined, anotherRoot)
+  assert.equal(inferred.library[0].projectRoot, f.projectRoot)
+  assert.equal(context(oldStory).readiness.gates.ready, false)
+  const actual = context(story)
+  assert.equal(actual.readiness.gates.ready, true)
+  assert.equal(actual.readiness.gates.profileRef, profileRef)
+  assert.deepEqual(actual.handoff.readiness.gates, actual.readiness.gates)
+  assert.equal(actual.handoff.variables.some(row => row.key === source.field), false)
+  assert.equal(legacy().library[0].reasonCode, old.library[0].reasonCode)
+  gates('plan', [], release, 'GATES_ROOT_INVALID')
+  gates('plan', [story, oldStory], base, 'GATES_SCOPE_MIXED')
+  const ordinary = gates('plan', [story, other], base)
+  assert.equal(ordinary.ok, true)
+  assert.equal(ordinary.scopes.length, 2)
+  for (const [index, binding] of ordinary.scopes.entries()) {
+    assert.equal(binding.mapRef, mapRef)
+    assert.deepEqual(binding.components.map(part => part.profileRef), [mapRef, profileRef])
+    assert.equal(ordinary.targets[index].handoff.workId, ordinary.library[index].workIds[0])
+    assert.equal(ordinary.targets[index].handoff.readiness.gates.ready, true)
+    assert.equal(ordinary.targets[index].projectRoot, f.paths[0])
+    assert.deepEqual(binding.components[0].candidates.map(row => row.projectPath), f.paths)
+    assert.deepEqual(ordinary.library[index].plan.gates.map(row => row.name), ['experimental:engine', 'experimental:helper'])
+  }
+  f.ready()
+  const run = gates('run', [story], base)
+  assert.equal(run.ok, true)
+  assert.deepEqual(f.calls(), ['experimental:engine', 'experimental:helper', 'target:engine'])
+  const full = gates('run', [other], release)
+  assert.equal(full.ok, true)
+  assert.deepEqual(f.calls().slice(-4), ['experimental:engine', 'experimental:helper', 'experimental:release', 'target:engine'])
+  const validated = f.cli('work-transition', ['--id', story, '--status', 'validated',
+    '--summary', 'Independent report'], undefined, anotherRoot)
+  assert.equal(validated.doneGates.checked, true)
+  assert.equal(f.batch([other], 'validated').doneGates.checked, true)
+  assert.equal(f.batch([story, other], 'done').doneGates.targets.length, 4)
+  await f.select(owner, null)
+  await f.select(f.reference, null)
+  assert.equal(context(story).readiness.gates.ready, false)
+  assert.equal(legacy().library[0].reasonCode, old.library[0].reasonCode)
+})
+
+test('missing, unapproved, mismatched and changed shared profiles cannot use an earlier formal receipt', async t => {
+  const f = await sharedProfiles(t)
+  const { story, gates, source, owner, targetProfile, write, select } = f
+  f.ready()
+  const { mapRef, profileRef } = await f.configure()
+  assert.equal(gates('run', [story], base).ok, true)
+  await select(f.reference, null)
+  gates('plan', [story], base, 'GATES_SCOPE_UNAVAILABLE')
+  assert.equal(f.context(story).readiness.gates.ready, false)
+  await write(f.reference, { ...targetProfile, id: token() })
+  f.transition(story, 'validated', 'GATES_SCOPE_UNAVAILABLE')
+  await select(f.reference, profileRef)
+  for (const subset of [[], source.gates.slice(0, 2), source.gates.filter(gate => gate.order !== 2)]) {
+    await write(owner, { ...source, gates: subset })
+    gates('plan', [story], base, 'PROJECT_GATE_CONFIGURATION_UNAVAILABLE')
+  }
+  await write(owner, { ...source, nativeDigest: '0'.repeat(64) })
+  gates('plan', [story], base, 'PROJECT_GATE_CONFIGURATION_UNAVAILABLE')
+  await write(owner, source, 'owner:other')
+  gates('plan', [story], base, 'MODEL_WRITE_AUTHORIZATION_INVALID')
+  const different = structuredClone(source)
+  different.roots[0].base = '0'.repeat(40)
+  await write(owner, different)
+  gates('plan', [story], base, 'GATES_SCOPE_ROOTS_INVALID')
+  await write(owner, source)
+  f.transition(story, 'validated', 'GATES_SCOPE_CHANGED')
+  await select(owner, mapRef)
+  assert.equal(f.transition(story, 'validated').doneGates.checked, true)
+})
+
+test('a shared profile rechecks both worktrees before the next command and rejects changed native obligations', async t => {
+  const f = await sharedProfiles(t)
+  const { story, gates, source, owner, write } = f
+  const file = join(f.paths[1], 'drift')
+  const original = source.gates[0]
+  source.gates[0] = { ...original, command: ['node', '-e', 'require("node:fs").writeFileSync(process.argv[1], "drift")', file] }
+  await f.configure()
+  gates('run', [story], base, 'GATES_CANDIDATE_DIRTY')
+  assert.throws(() => f.calls(), { code: 'ENOENT' })
+  unlinkSync(file)
+  source.gates[0] = original
+  await write(owner, source)
+  await f.setup('gates-config-set', f.workspace, ...f.flags, '--name', 'another:required',
+    '--command', JSON.stringify(f.command('new-command')))
+  gates('plan', [story], base, 'PROJECT_GATE_CONFIGURATION_UNAVAILABLE')
+  assert.equal(f.context(story).readiness.gates.ready, false)
 })
