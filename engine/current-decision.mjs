@@ -234,7 +234,7 @@ function proseEvidence(view, target, rows) {
   const result = terminal(view, { ref: found.ref, projectId: target.projectId }, found.ref, [found.ref], found)
   if (!result.decision) return result
   return { ...result, status: 'evidence', reason: 'unstructured_source',
-    selected: { text: sentence, valueState: 'unknown' } }
+    selected: { text: sentence, sourceStatus: result.status, format: 'prose' } }
 }
 
 function lookup(view, target, objects) {

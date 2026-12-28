@@ -208,6 +208,8 @@ test('plain evidence is one sentence, never a guessed field or a rescue for a re
   const gen = project([first])
   const answer = ask(gen, query)
   assert.equal(answer.status, 'evidence')
+  assert.equal(answer.sourceStatus, 'current')
+  assert.equal(answer.format, 'prose')
   assert.equal(answer.text, '东站的柜在南门。')
   assert.equal(answer.value, undefined)
   assert.equal(ask(gen, query, { budget:1 }).status, 'withheld')
