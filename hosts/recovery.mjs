@@ -166,9 +166,12 @@ export function warmIndex(request, wait, options = {}) {
       } catch (error) {
         if (!wait || !polls || !error.socketTimeout || error.message !== 'service_deadline' || missed >= 3)
           throw error
-        missed++
+        // Full validation on a cold library can monopolize the event loop
+        // for tens of seconds. Space the three observations exponentially
+        // instead of consuming all of them in the same busy interval.
+        const backoff = 2000 * 5 ** missed++
         control.mark('poll')
-        await (options.pause ?? sleep)(Math.min(1500, control.remaining()))
+        await (options.pause ?? sleep)(Math.min(backoff, control.remaining()))
         control.remaining()
         continue
       }

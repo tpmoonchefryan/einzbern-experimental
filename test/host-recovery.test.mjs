@@ -217,3 +217,34 @@ test('only acknowledged warm status socket timeouts allow bounded observation of
   await assert.rejects(warmIndex(() => { throw timeout() }, true, instant), /service_deadline/)
   await assert.rejects(run(() => { throw Error('unsafe_source') }), /unsafe_source/)
 })
+
+test('warm spans a long resident stall without extending any socket or overall deadline', async () => {
+  for (const busy of [47852, 3600000]) {
+    let now = 0, starts = 0, calls = 0
+    const run = warmIndex((start, control) => {
+      control.checkScope(bind, proof)
+      calls++
+      if (start) {
+        starts++
+        if (busy === 3600000) now = busy - 1600
+        return index('A', 'building')
+      }
+      if (now < busy) {
+        now += 1000
+        throw Object.assign(Error('service_deadline'), { socketTimeout: true })
+      }
+      return { epoch: 'A', response: { ...index('A').response, sourceReady: true } }
+    }, true, { now: () => now, pause(ms) { now += ms } })
+    if (busy === 3600000) {
+      await assert.rejects(run, /index_deadline/)
+      assert.equal(now, busy)
+      assert.equal(calls, 2)
+    } else {
+      const result = await run
+      assert.equal(result.diagnostic.missed, 3)
+      assert.equal(result.response.sourceReady, true)
+      assert.equal(calls, 5)
+    }
+    assert.equal(starts, 1)
+  }
+})
