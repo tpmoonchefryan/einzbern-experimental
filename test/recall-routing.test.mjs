@@ -62,9 +62,20 @@ async function deliveryCheck() {
     check.equal(diagnostic.reason, 'snapshot_changed')
     check.equal(diagnostic.retries.length, attempts - 1)
   }
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const disableInFlight = () => {
+    mkdirSync(process.env.EINZBERN_HOME, { recursive: true })
+    writeFileSync(join(process.env.EINZBERN_HOME, 'user-disabled'), '', { flag: 'wx' })
+    return outage()
+  }
+  await check.rejects(attempt(request, disableInFlight, receipt), { reasonCode: 'USER_DISABLED' })
+  check.equal(receipts.length, 1)
+  check.equal(receipts[0].route, 'error')
+  check.equal(receipts[0].reason, 'USER_DISABLED')
 }
 
-test('a failed recall following a snapshot conflict never silently switches to the old reader', t => {
+test('recall never switches to the old reader after a snapshot conflict or device disable', t => {
   const temp = mkdtempDisposableSync(join(tmpdir(), 'recall-delivery-'))
   t.after(() => temp.remove())
   const home = realpathSync(temp.path)

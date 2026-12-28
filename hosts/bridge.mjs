@@ -243,6 +243,12 @@ export async function attempt(request, resolveCurrent, receipt) {
     return r
   } catch (error) {
     const reason = safeReason(error)
+    // The device may have been disabled while the service was responding.
+    // Do not hand the request back to an already-started native reader.
+    if (reason === 'USER_DISABLED' || (reason !== 'different_device' && existsSync(join(device, 'user-disabled')))) {
+      receipt?.source({ ...error.diagnostic, route: 'error', slot: 'R', reason: 'USER_DISABLED' })
+      throw Object.assign(Error('USER_DISABLED'), { reasonCode: 'USER_DISABLED' })
+    }
     // A successor may be newer than the fixed request instant. Blindly
     // replaying the old reader would return the work without its decision.
     if (reason === 'snapshot_changed' || error.diagnostic?.retries?.includes('snapshot_changed')) {

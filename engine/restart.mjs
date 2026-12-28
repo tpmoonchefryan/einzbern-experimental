@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { join, sep } from 'node:path'
 import { requireValue } from '../runtime/contract.mjs'
 import { prepare, publication } from './generation.mjs'
+import { createBodyReader } from './reader-bodies.mjs'
 
 // The sealed record is a disposable, project-scoped result of a previous
 // full warm, never an engine snapshot or a substitute for a current proof.
@@ -94,7 +95,11 @@ export function restartRecord(directory, version, binding, proof) {
         const { since, data } = JSON.parse(plain.toString('utf8'))
         const valid = (now = Date.now()) => current(data, binding, proof, since, now)
         if (!valid()) return
-        return prepare({ ...data, root: libraryPath, expires: data.expires ?? Infinity }, valid)
+        const generation = prepare({ ...data, root: libraryPath, expires: data.expires ?? Infinity }, valid)
+        // A native R fallback consumes this view directly. Bind a fresh,
+        // lazy reader to the current proof, never to a saved body cache.
+        generation.readBatch = createBodyReader(generation, { proof })
+        return generation
       } catch { return undefined }
     },
     save(generation, since) {
