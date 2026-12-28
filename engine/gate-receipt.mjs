@@ -119,14 +119,29 @@ export async function checkedRun(expected, scope, reference, plan) {
     if (expected?.libraryId !== reference.libraryId || expected?.projectId !== reference.projectId ||
         typeof expected.digest !== 'string') invalid()
     const directory = await realpath(gateRunsDirectory(reference.libraryId))
+    let workIds = plan.workIds
+    if (expected.batch) {
+      const { members, schemaVersion } = expected.batch
+      const { libraryId, projectId } = reference
+      const ref = { libraryId, projectId }
+      if (schemaVersion !== 'einzbern.shared-gate-run.v1' || workIds.length !== 1 ||
+          !Array.isArray(members) || members.length < 2) invalid()
+      const member = members.find(row => row.workId === workIds[0])
+      if (!member || canonicalSha256({ digest: member.digest, reference: ref }) !== scope) invalid()
+      workIds = members.map(row => row.workId)
+      if (canonicalJson(workIds) !== canonicalJson([...new Set(workIds)].sort())) invalid()
+      scope = canonicalSha256({ digest: canonicalSha256(expected.batch), reference: ref })
+    }
     const run = await readReceipt(directory, expected.runId, scope, expected.digest)
     if (run.libraryId !== reference.libraryId || run.projectId !== reference.projectId ||
         run.release !== plan.release || run.base !== plan.base || run.declarationsDigest !== plan.declarationsDigest ||
         canonicalJson(run.baseByRoot ?? null) !== canonicalJson(plan.baseByRoot ?? null) ||
-        canonicalJson(run.workIds) !== canonicalJson(plan.workIds) || run.gates.length !== plan.gates.length) invalid()
+        canonicalJson(run.workIds) !== canonicalJson(workIds) || run.gates.length !== plan.gates.length) invalid()
     for (const [i, gate] of plan.gates.entries()) {
       const result = run.gates[i]
-      for (const field of ['name', 'root', 'required', 'matched', 'matchedWorkIds'])
+      if (expected.batch && (gate.reuse || canonicalJson(gate.matchedWorkIds) !== canonicalJson(plan.workIds))) invalid()
+      if (canonicalJson(result.matchedWorkIds) !== canonicalJson(expected.batch ? workIds : gate.matchedWorkIds)) invalid()
+      for (const field of ['name', 'root', 'required', 'matched'])
         if (canonicalJson(gate[field]) !== canonicalJson(result[field])) invalid()
       if (!!gate.reuse !== !!result.verification) invalid()
     }

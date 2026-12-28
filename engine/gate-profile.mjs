@@ -68,7 +68,8 @@ async function readProfile(state, minutes, anchor, projectId, target) {
   } catch {
     invalid(field)
   }
-  if (!exact(profile, [...common, target ? 'owner' : 'targets']) || profile.schemaVersion !== schema ||
+  const optional = profile?.batch === 'shared-run-v1' ? ['batch'] : []
+  if (!exact(profile, [...common, ...optional, target ? 'owner' : 'targets']) || profile.schemaVersion !== schema ||
       profile.field !== field || profile.anchorId !== anchor.id || typeof profile.id !== 'string' || !profile.id.trim() ||
       !parseDecisionAddress(profile.sourceRef)) invalid(field)
   const native = listGates(scopedWorkspaceState(state, projectId)).sort((a, b) => compareCanonicalText(a.name, b.name))
@@ -117,7 +118,7 @@ export async function gateProfile(state, { work = state.work, workIds, projectId
   const selected = await readProfile(state, minutes, anchor, target.projectId, target)
   const other = selected.profile
   if (!exact(other.owner, ['libraryId', 'projectId']) || !same(other.owner, { libraryId, projectId: owner }) ||
-      !referenceAllowed(selected.decision, target) || other.id !== profile.id || other.sourceRef !== profile.sourceRef)
+      !referenceAllowed(selected.decision, target) || other.batch !== profile.batch || other.id !== profile.id || other.sourceRef !== profile.sourceRef)
     invalid('owner', 'GATES_SCOPE_TARGET_MISMATCH')
   if (profile.roots.some(root => !same(root, target)) || other.roots.length !== 1 || other.roots[0].root !== '.' ||
       !same(other.roots[0], target) || !profile.roots.some(root => ['repository', 'head', 'branch', 'base'].every(key =>

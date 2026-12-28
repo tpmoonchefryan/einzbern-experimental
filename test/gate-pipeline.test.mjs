@@ -710,6 +710,51 @@ test('shared initiative profiles verify registered checkouts and both approvals 
   assert.equal(legacy().library[0].reasonCode, old.library[0].reasonCode)
 })
 
+test('shared profile batch checks each command once and binds each Story to the original evidence', async t => {
+  const f = await sharedProfiles(t)
+  const { story, other, gates, transition } = f
+  f.ready()
+  f.source.batch = f.targetProfile.batch = 'shared-run-v1'
+  await f.configure()
+  const result = gates('run', [story, other], release)
+  const calls = ['experimental:engine', 'experimental:helper', 'experimental:release', 'target:engine']
+  assert.equal(result.ok, true)
+  assert.deepEqual(f.calls(), calls)
+  const [first, next] = result.library.map(part => part.workIds[0])
+  assert.deepEqual(new Set([first, next]), new Set([story, other]))
+  for (const [origin, follower] of [result.library, result.targets]) {
+    assert.deepEqual(origin.workIds, [first])
+    assert.deepEqual(follower.workIds, [next])
+    assert.notEqual(origin.gateScope, follower.gateScope)
+    assert.deepEqual(follower.run, origin.run)
+    assert.deepEqual(follower.recordPath, origin.recordPath)
+    assert.deepEqual(new Set(origin.run.workIds), new Set([first, next]))
+    for (const gate of origin.run.gates) {
+      assert.deepEqual(new Set(gate.matchedWorkIds), new Set([first, next]))
+      assert.equal(gate.outputFile.split('/')[0], origin.run.runId)
+      const bytes = readFileSync(join(dirname(origin.recordPath), gate.outputFile))
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), gate.scopeOutputSha256)
+    }
+  }
+  // Both cursors stay untouched. Losing the shared proof or changing
+  // even one byte in its log must still prevent individual closure.
+  const source = result.library[0], target = result.targets[0]
+  const log = join(dirname(source.recordPath), source.run.gates[0].outputFile)
+  const bytes = readFileSync(log)
+  const changed = Buffer.from(bytes)
+  changed[0] ^= 1
+  writeFileSync(log, changed)
+  transition(next, 'validated', 'WORK_DONE_GATES_NOT_COVERED')
+  writeFileSync(log, bytes)
+  const receipt = join(dirname(target.recordPath), target.run.runId, 'scope-receipt.json')
+  renameSync(receipt, receipt + '.missing')
+  transition(next, 'validated', 'WORK_DONE_GATES_NOT_COVERED')
+  renameSync(receipt + '.missing', receipt)
+  for (const id of [next, first]) assert.equal(transition(id, 'validated').doneGates.checked, true)
+  for (const id of [first, next]) assert.equal(transition(id, 'done').doneGates.checked, true)
+  assert.deepEqual(f.calls(), calls)
+})
+
 test('missing, unapproved, mismatched and changed shared profiles cannot use an earlier formal receipt', async t => {
   const f = await sharedProfiles(t)
   const { story, gates, source, owner, targetProfile, write, select } = f

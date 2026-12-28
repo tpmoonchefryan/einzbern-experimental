@@ -394,7 +394,7 @@ async function recheck(parts, beforeCommand = false) {
   }
 }
 
-async function operation(state, input, rows, owner, initial) {
+async function prepare(state, input, rows, owner, initial) {
   const workId = input.workIds[0]
   const key = { libraryId: state.metadata.workspaceId, projectId: owner, workId: workId ?? null }
   const previous = input.assertDoneGates && await readCheckpoint(key)
@@ -412,14 +412,79 @@ async function operation(state, input, rows, owner, initial) {
     workDigest, components: parts.map(part => part.evidence) }
   const digest = canonicalSha256(binding)
   if (previous && (previous.digest !== digest || previous.runs.length !== parts.length)) stale()
-  if (input.execute && workId) await checkpoint(key, { pending: true })
+  return { key, previous, parts, binding: { ...binding, digest } }
+}
+
+// A batch is one native run, not a cache hit for commands run under a
+// different Story. Both projects must approve project-level commands.
+// Require complete applicability, including the exact paths, argv, order,
+// modes and baselines, before allowing any process to start.
+function equivalentPlan(plan) {
+  const { workIds, subjectKeys, gates, ...rest } = plan
+  return canonicalJson({ ...rest, gates: gates.map(({ matchedWorkIds, ...gate }) => {
+    if (gate.reuse || canonicalJson(matchedWorkIds) !== canonicalJson(workIds)) stale()
+    return gate
+  }) })
+}
+
+async function prepareBatch(state, input, rows, owner, all) {
+  const aggregate = await prepare(state, input, rows, owner, all)
+  const ids = all[0].selection.workIds
+  if (ids.length < 2 || aggregate.parts.some(part => part.binding.profile?.batch !== 'shared-run-v1') ||
+      ids.some(id => !input.work.some(row => row.id === id && !row.tombstone && row.kind === 'Story'))) stale()
+  const members = []
+  for (const id of ids) {
+    const single = { ...input, workIds: [id] }
+    const member = await prepare(state, single, rows, owner, await components(state, single, rows, owner))
+    if (member.parts.length !== aggregate.parts.length) stale()
+    for (const [index, part] of member.parts.entries()) {
+      const shared = aggregate.parts[index]
+      if (!same(part.reference, shared.reference) || part.snapshot !== shared.snapshot ||
+          part.evidence.profileDigest !== shared.evidence.profileDigest ||
+          equivalentPlan(part.plan) !== equivalentPlan(shared.plan)) stale()
+    }
+    members.push(member)
+  }
+  const batch = { schemaVersion: 'einzbern.shared-gate-run.v1', aggregate: aggregate.binding.digest,
+    members: members.map(({ key, binding }) => ({ workId: key.workId, digest: binding.digest })) }
+  return { ...aggregate, batch, members }
+}
+
+// Rebuild the entire group even when only one member is being closed.
+// A changed sibling binding must not be able to authorize this Story.
+async function validateBatch(state, input, rows, owner, previous) {
+  const batch = previous.runs[0]?.batch
+  if (!input.batch || !Array.isArray(batch?.members) || batch.members.length > state.work.length ||
+      previous.runs.some(run => canonicalJson(run.batch ?? null) !== canonicalJson(batch))) stale()
+  const digest = canonicalSha256(batch)
+  if (input.batch.validated === digest) return
+  const workIds = batch.members.map(member => member?.workId)
+  if (workIds.some(id => typeof id !== 'string')) stale()
+  const group = { ...input, workIds, release: previous.release, assertDoneGates: undefined }
+  const map = await gateProfile(state, group)
+  if (map?.owner !== owner || canonicalJson(map.rows) !== canonicalJson(rows)) stale()
+  const prepared = await prepareBatch(state, group, rows, owner, await components(state, group, rows, owner))
+  if (canonicalSha256(prepared.batch) !== digest) stale()
+  input.batch.validated = digest
+}
+
+async function operation(state, input, rows, owner, initial, shared) {
+  const { key, previous, parts, binding, batch, members } = shared ?? await prepare(state, input, rows, owner, initial)
+  const { workId } = key
+  const { selection } = parts[0]
+  if (previous?.runs.some(run => run.batch)) await validateBatch(state, input, rows, owner, previous)
+  const digest = batch ? canonicalSha256(batch) : binding.digest
+  const recipients = members ?? [{ key, binding }]
+  if (input.execute && workId) for (const recipient of recipients) await checkpoint(recipient.key, { pending: true })
   const output = []
   for (const [index, part] of parts.entries()) {
     const { reference, library, handoff } = part
     const gateScope = canonicalSha256({ digest, reference })
     const plan = { ...part.plan, gateScope }
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_(DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|INDEX_FILE|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE)$/u.test(name)))
-    if (handoff) env.EINZBERN_PROJECT_CONTEXT = canonicalJson(handoff)
+    if (handoff) env.EINZBERN_PROJECT_CONTEXT = canonicalJson(batch
+      ? { schemaVersion: 'einzbern.gate-batch-context.v1', reference, workIds: plan.workIds }
+      : handoff)
     const options = { ...reference, env }
     if (part.binding.profile) options.verifyScope = async (root, cwd) => {
       if (part.selection.roots.find(item => item.root === root)?.projectPath !== cwd) stale()
@@ -431,7 +496,7 @@ async function operation(state, input, rows, owner, initial) {
       const run = await checkedRun(previous.runs[index], gateScope, reference, plan)
       const verdict = await input.assertDoneGates({
         projectRoot: plan.projectRoot, library: { ...library, work: input.work }, workIds: plan.workIds,
-        configurationProjectId: reference.projectId, involvedScope: gateScope, gateScope, env: options.env,
+        configurationProjectId: reference.projectId, involvedScope: run.involvedScope, gateScope: run.involvedScope, env: options.env,
       })
       if (!verdict.checked || verdict.runId !== run.runId || run.reds.length)
         refuse('WORK_DONE_GATES_NOT_COVERED', 'Supply one complete, current, green run for each selected project.')
@@ -451,9 +516,11 @@ async function operation(state, input, rows, owner, initial) {
   if (input.execute) {
     const runs = []
     for (const result of output) runs.push(await recordReceipt(result.run))
-    if (workId) await checkpoint(key, { digest, release: selection.release, runs })
+    const proofs = batch ? runs.map(run => ({ ...run, batch })) : runs
+    if (workId) for (const recipient of recipients)
+      await checkpoint(recipient.key, { digest: recipient.binding.digest, release: selection.release, runs: proofs })
   }
-  return { binding: { ...binding, digest }, output }
+  return { binding, output }
 }
 
 export async function scopedGates(state, options) {
@@ -469,7 +536,16 @@ export async function scopedGates(state, options) {
   // Validate the whole group first. A run for several Stories must also
   // support later individual transitions and vice versa.
   const groups = []
-  for (const id of all[0].selection.workIds.length ? all[0].selection.workIds : [null]) {
+  if (input.execute && all[0].selection.workIds.length > 1 && rows[0].profile?.batch === 'shared-run-v1') {
+    const shared = await prepareBatch(state, input, rows, owner, all)
+    const { output } = await operation(state, input, rows, owner, all, shared)
+    for (const { key, binding, parts } of shared.members) {
+      groups.push({ binding, output: parts.map(({ reference, plan, handoff }, index) => ({
+        ...output[index], workIds: plan.workIds, gateScope: canonicalSha256({ digest: binding.digest, reference }),
+        ...handoff && { workId: key.workId, workRevision: handoff.workRevision, handoff },
+      })) })
+    }
+  } else for (const id of all[0].selection.workIds.length ? all[0].selection.workIds : [null]) {
     const single = { ...input, workIds: id ? [id] : [] }
     const selected = input.workIds.length > 1 ? await components(state, single, rows, owner) : all
     groups.push(await operation(state, single, rows, owner, selected))
