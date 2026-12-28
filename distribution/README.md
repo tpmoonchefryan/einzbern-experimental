@@ -4,6 +4,10 @@
 
 仓库名标识实验分发渠道。唯一的 Skill 名为 mana-orchestrate，先读当前引擎版本，再选择工作流。两个渠道共用设备入口。保留此仓用于历史发行证明、分发绑定和配套版本验签。[公开发行记录](https://github.com/tpmoonchefryan/mana-orchestrate-experimental/releases)中的签名版本才可联网安装。
 
+本地 `{{version}}` 候选未签名，只在隔离设备核对独立摘要后离线验证。模型沿用 1.0.0，正式版入口沿用 5.11.1。安装或回切其他实验版本时使用该版本的配套安装器或已验证的本机回切入口。
+
+在实验版 .6 上，召回覆盖同一库中的项目与通用知识。未登记目录仅在能唯一确定库时自动关联。使用前核对来源、当前正文和适用条件。写前建议与任务中途补查的使用方式见[操作说明](skill/mana-orchestrate/references/operations.md)。
+
 已有托管的正式版或旧实验版时，请先查看[迁移说明](skill/mana-orchestrate/references/experimental-update.md)，避免以第三方工具覆盖已登记的目录。
 
 ## 安装 Skill

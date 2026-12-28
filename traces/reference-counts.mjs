@@ -24,6 +24,13 @@ export function countReferences(records, full) {
       tally.work++
       continue
     }
+    // Entities count towards received, but they are neither cards nor
+    // decision clauses. Keep the existing aggregate payload compatible.
+    if (row.kind === 'project' || row.kind === 'tool') {
+      if (row.ref !== data.id || !row.ref.startsWith(row.kind + ':') ||
+          !data.name || typeof data.name !== 'string' || row.revision !== data.revision) tally.malformed++
+      continue
+    }
     if (row.kind === 'card') {
       if (card.exec(row.ref)?.[1] === data.id && typeof data.body === 'string' && data.body.length &&
           createHash('sha256').update(data.body).digest('hex') === data.bodySha256) tally.cards++

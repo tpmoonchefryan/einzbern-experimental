@@ -7,7 +7,8 @@ import { continuation, draftTickets, projectionGate } from './projections.mjs'
 import { indexFailures, indexStage } from '../runtime/index-evidence.mjs'
 import { admission } from './admission.mjs'
 import { adviceWorkers } from './writers.mjs'
-import { prepare } from '../engine/generation.mjs'
+import { createReaderCache } from '../engine/reader-cache.mjs'
+import { withFacts } from '../engine/inline-facts.mjs'
 import { readRegistry } from '../.baselines/einzbern/dist/build/packages/core/src/registry.js'
 import { labPath, labRoot } from '../engine/lab.mjs'
 import { createIndex, indexWait } from '../policies/availability.mjs'
@@ -35,8 +36,20 @@ const createModel = (readPolicy, adviceOnly = false) => new Resident(released.ru
 // Startup choice only. Socket requests cannot change the policy or the W/T paths.
 const reader = createModel(process.env.EMX_RECALL_POLICY)
 const writers = adviceWorkers(() => createModel(undefined, true))
-const projects = new Map()
 const publishing = projectionGate()
+const projects = createReaderCache({
+  createIndex(gen, key) {
+    return createIndex(gen, (slot, pool, id, kind) => {
+      const prime = runtime => runtime.projected(slot, gen.indexScope ?? key, pool, 'warm',
+        new Date().toISOString(), id, [], kind)
+      return slot === 'R' ? prime(reader) : writers.run(kind, prime)
+    })
+  },
+  published(key, gen) {
+    publishing.published(key, gen.epoch)
+    if (telemetry) telemetry.stats.rebuilds++
+  },
+})
 const drafts = draftTickets()
 const secret = randomBytes(32)
 let telemetry
@@ -72,35 +85,15 @@ function failure(error) {
 
 async function resolveScope(req) {
   const { entries } = await readRegistry(home)
-  requireValue(entries.some(item => item.libraryId === req.workspaceId &&
-    item.projectId && item.projectId === req.project), 'unregistered_project')
-  return req.workspaceId + '/' + req.project
-}
-
-function lookup(req, key) {
-  const existing = projects.get(key)
-  if (existing && existing.epoch === req.epoch && existing.valid()) return existing
-  if (!req.projection) throw new ReplayError('need_projection')
-  const data = req.projection
-  requireValue(data.workspaceId === req.workspaceId && data.epoch === req.epoch && data.projectId === req.project &&
-    data.header.workspaceId === req.workspaceId && data.header.governanceReview?.targetProjectId === req.project &&
-    data.header.headEventHash && data.header.governanceReview.reasonCode !== 'GOVERNANCE_INCOMPLETE',
-    'invalid_projection')
-  const expires = data.expires ?? Infinity
-  const accepted = Date.now()
-  const gen = prepare(data, () => {
-    const now = Date.now()
-    return projects.get(key) === gen && accepted <= now && now <= expires
-  })
-  if (projects.size >= 12 && !projects.has(key)) projects.delete(projects.keys().next().value)
-  gen.index = createIndex(gen, (slot, pool, id, kind) => {
-    const prime = runtime => runtime.projected(slot, key, pool, 'warm', new Date().toISOString(), id, [], kind)
-    return slot === 'R' ? prime(reader) : writers.run(kind, prime)
-  })
-  projects.set(key, gen)
-  publishing.published(key, gen.epoch)
-  if (telemetry) telemetry.stats.rebuilds++
-  return gen
+  const matches = entries.filter(item => item.libraryId === req.workspaceId)
+  const libraries = entries.filter(item => item.chainRole !== 'coordination')
+  const implicit = req.project === null && libraries.length &&
+    libraries.every(item => item.libraryId === req.workspaceId)
+  // The socket peer never supplies a filesystem path. A caller without a
+  // registered project can identify a library only when it is unambiguous.
+  requireValue(matches.length && matches.every(entry => entry.libraryPath === matches[0].libraryPath) &&
+    (implicit || matches.some(item => (item.projectId ?? null) === req.project)), 'unregistered_project')
+  return matches[0].libraryPath
 }
 
 async function handle(req, socket) {
@@ -116,10 +109,26 @@ async function handle(req, socket) {
     projects: [...projects].map(([key, g]) => ({ key: opaque(key), version: g.header.version,
       head: g.header.headEventHash, count: g.eligible.length, epoch: g.epoch, unexpired: g.valid(),
       indexes: g.index.state(), indexErrors: g.index.failures(),
+      ...((current || req.profile === true) && { delta:g.delta, bodyCache:g.readBatch.stats() }),
       indexReady: g.valid() && Object.values(g.index.state()).every(s => s === 'ready') })),
   } }
-  requireValue(enabled() && ['R', 'W', 'T', 'warm'].includes(req.slot), 'inactive')
-  const key = await resolveScope(req)
+  requireValue(enabled() && ['R', 'W', 'T', 'warm', 'read'].includes(req.slot), 'inactive')
+  const libraryPath = await resolveScope(req)
+  const key = req.workspaceId
+  if (req.slot === 'read') {
+    requireValue(req.host === 'cli' && typeof req.full === 'boolean' &&
+      typeof req.at === 'string' && Math.abs(Date.now() - Date.parse(req.at)) < 30000 &&
+      Array.isArray(req.refs) && req.refs.length && req.refs.length <= 64 &&
+      req.refs.every(ref => typeof ref === 'string' && ref.length > 0), 'invalid_request')
+    const gen = await projects.resolve(req, libraryPath)
+    const bodyStart = performance.now()
+    const head = gen.header.headEventHash
+    const response = await gen.readBatch(req.refs, { headEventHash:head, at:req.at, full:req.full })
+    requireValue(gen.valid() && enabled() && response.headEventHash === head &&
+      response.workspaceId === key && response.version === gen.header.version, 'snapshot_changed')
+    return { epoch:gen.epoch, response, diagnostic:{ route:'resident', slot:'read', head,
+      service_ms:performance.now() - start, body_ms:performance.now() - bodyStart } }
+  }
   if (req.slot === 'W') {
     requireValue(typeof req.epoch === 'string' && /^[a-f0-9]{64}$/u.test(req.epoch), 'invalid_request')
     if (req.abandon) {
@@ -134,7 +143,7 @@ async function handle(req, socket) {
     if (!current || current !== recorder()) return silent
     const { turns, journal } = current
     requireValue(typeof req.session === 'string' && req.session.length > 0, 'missing_session')
-    const session = opaque(key + '/' + req.session)
+    const session = opaque(key + '/' + req.project + '/' + req.session)
     const row = { slot: 'T', input_text: '', trace_id: req.id, candidates: [], event_features: req.event_features,
       as_of: new Date().toISOString(), guard: { snapshot: 'event-only', review: 'fixture-cleared', mandatory: [] } }
     current.timing ??= createModel()
@@ -151,7 +160,7 @@ async function handle(req, socket) {
   }
   if (req.slot === 'warm') {
     requireValue(req.host === 'cli', 'invalid_request')
-    const gen = lookup(req, key)
+    const gen = req.projection ? await projects.resolve(req, libraryPath) : projects.lookup(req, libraryPath)
     if (req.wait === true) writers.retain()
     const initial = gen.index.state()
     for (const kind of ['R', 'minutes', 'card']) {
@@ -173,7 +182,7 @@ async function handle(req, socket) {
       'opencode', 'dsh', 'cli'].includes(req.host), 'invalid_request')
   let sharedProjection = false
   if (req.slot === 'W' && !req.projection) {
-    const current = projects.get(key)
+    const current = projects.get(key, req.project)
     if (req.stale) drafts.cancel(current, req.stale, req.epoch)
     if (!current || current.epoch !== req.epoch || !current.valid()) {
       const other = publishing.wait(key, req.epoch, req.id, req.inline === true ? socket : undefined)
@@ -187,7 +196,8 @@ async function handle(req, socket) {
   }
   // A leader can fail or be superseded before a waiter resumes. The ordinary
   // lookup rechecks the exact epoch and expiry and requests a rebuild on miss.
-  const gen = lookup(req, key)
+  const gen = req.slot === 'R' || req.projection
+    ? await projects.resolve(req, libraryPath) : projects.lookup(req, libraryPath)
   const at = req.at || new Date().toISOString()
   const limit = req.limit ?? 8
   requireValue(Number.isSafeInteger(limit) && limit > 0 && Math.abs(Date.now() - Date.parse(at)) < 30000,
@@ -216,22 +226,30 @@ async function handle(req, socket) {
   const predict = runtime => decide(gen, runtime, { ...req, at, limit }, start, execution)
   const output = await (req.slot === 'R' ? predict(reader) : writers.run(kind, predict))
   requireValue(enabled() && gen.valid(), 'snapshot_changed')
+  const bodyStart = performance.now()
+  const response = req.slot === 'R' ? await withFacts(gen, output.response, at) : output.response
+  requireValue(enabled() && gen.valid(), 'snapshot_changed')
   const trace = output.trace
-  const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id, service_ms: Math.round(trace.elapsed_ms * 100) / 100,
+  const diagnostic = { route: 'model', slot: req.slot, head: gen.header.headEventHash, trace: trace.trace_id,
+    service_ms: Math.round((performance.now() - start) * 100) / 100,
     ...(timing && { workerTiming: timing }),
     policy: trace.applied_mode, selection: trace.model.selection, modelReason: trace.model.reason,
     indexedCount: trace.model.indexed, selectedCount: trace.model.selected.length,
-    ...(req.slot === 'R' ? { pinnedCount: trace.mandatory.length, packedCount: output.response.context.length,
-      packedBytes: output.result.bytes, outputReason: output.response.reasonCode }
+    ...(req.slot === 'R' ? { pinnedCount: trace.mandatory.length, packedCount: response.context.length,
+      packedBytes: Buffer.byteLength(response.context.join('\n')), outputReason: response.reasonCode,
+      body_ms:performance.now() - bodyStart, inlineCount:response.references?.filter(r => r.inline).length ?? 0 }
       : { suggestionCount: output.response.suggestions.length }),
     inference_ms: trace.model.elapsed_ms + (trace.model.retry?.elapsed_ms ?? 0), count: trace.model.indexed, model: trace.model.bundle_id }
-  return { epoch: req.epoch, response: output.response, diagnostic, sent(bytes) {
+  return { epoch: req.epoch, response, diagnostic, sent(bytes) {
     if (!current || current !== recorder()) return
     const { stats, hosts, journal } = current
     stats.served++
     hosts[req.host] = (hosts[req.host] ?? 0) + 1
     stats.last = { ...diagnostic, host: req.host }
-    journal.enqueue(output, { host: req.host, emitted: true, bytes,
+    // The journal gets counts only. Keep the inline body out of the trace.
+    const event = req.slot === 'R' ? { ...output, result:{ ...output.result, bytes:diagnostic.packedBytes },
+      trace:{ ...trace, elapsed_ms:diagnostic.service_ms } } : output
+    journal.enqueue(event, { host: req.host, emitted: true, bytes,
       session: req.session, fingerprint: opaque(req.query) })
   } }
 }

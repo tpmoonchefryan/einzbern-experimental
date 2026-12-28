@@ -92,10 +92,10 @@ async function send(request, timeout = 900, build) {
   })
 }
 
-// Only the already authorized engine process opens the current library.
-// Each invocation proves both project binding and source identity independently.
-// On a cache miss publish the validated projection once over the private pipe.
-export async function hosted(request, resolveCurrent, allowPins = false) {
+// The client proves the current binding and source before and after each call.
+// The resident resolves its own library path from the device registry.
+// A native fallback starts with the same proof as the attempted request.
+export async function hosted(request, resolveCurrent, allowNative = false) {
   if (request.slot === 'W') {
     let previous
     return advise(options => {
@@ -104,11 +104,12 @@ export async function hosted(request, resolveCurrent, allowPins = false) {
       return requestOnce(request, resolveCurrent, false, { ...options, stale, raced(epoch) { previous = epoch } })
     })
   }
-  if (request.slot === 'R') return recover('R', control => requestOnce(request, resolveCurrent, allowPins, control))
-  return requestOnce(request, resolveCurrent, allowPins)
+  if (request.slot === 'R' || request.slot === 'read')
+    return recover('R', control => requestOnce(request, resolveCurrent, allowNative, control))
+  return requestOnce(request, resolveCurrent, allowNative)
 }
 
-async function requestOnce(request, resolveCurrent, allowPins, control, retain = false) {
+async function requestOnce(request, resolveCurrent, allowNative, control, retain = false) {
   control?.mark('binding')
   if (process.env.EINZBERN_HOME && process.env.EINZBERN_HOME !== device) throw Error('different_device')
   const { bindingFor, sourceProof, confirmScope } = await import('../engine/identity.mjs')
@@ -121,10 +122,11 @@ async function requestOnce(request, resolveCurrent, allowPins, control, retain =
   if (request.slot === 'W' && control.stale && control.stale !== proof.key) meta.stale = control.stale
   if (request.slot === 'R') meta.followIndex = control.followIndex === true
   if (!consent(directory)) delete meta.session
-  if (['R', 'W', 'warm'].includes(request.slot) && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
-  // T starts a separate CPU worker only after opt-in. Keep the interactive
-  // recall deadline independent of the first shadow event.
-  const timeout = request.slot === 'T' ? 15000 : meta.followIndex ? 3100 : 1000
+  if (['R', 'W', 'warm', 'read'].includes(request.slot) && process.env.EMX_DIAGNOSTIC === '1') meta.profile = true
+  // A cold service now validates the library before its first R/read frame.
+  // Include that work in the original overall read deadline, also on retries.
+  const reading = request.slot === 'R' || request.slot === 'read'
+  const timeout = request.slot === 'T' ? 15000 : reading ? 6500 : 1000
   const limit = ms => request.slot === 'W' ? control.remaining() : Math.min(ms, control?.remaining() ?? ms)
   let generation, projectionSource
   async function project() {
@@ -154,7 +156,7 @@ async function requestOnce(request, resolveCurrent, allowPins, control, retain =
   }
   let reply
   try {
-    if (allowPins && process.env.EMX_NATIVE_RECALL === '1') throw Error('rules_selected')
+    if ((allowNative || request.slot === 'read') && process.env.EMX_NATIVE_RECALL === '1') throw Error('rules_selected')
     try {
       control?.mark('request')
       reply = await send(meta, limit(timeout), meta.slot === 'W' ? build : undefined)
@@ -184,18 +186,27 @@ async function requestOnce(request, resolveCurrent, allowPins, control, retain =
       const key = request.slot === 'W' ? request.kind : 'R'
       control?.indexFailure(0, { [key]: 'failed' }, { [key]: safeReason(error) }, { [key]: error.indexStage })
     }
-    if (control?.retryable(error) || !allowPins || request.slot !== 'R' || existsSync(join(device, 'user-disabled')) ||
-        !/[A-Za-z0-9_:/-]+(?:#D\d+)?/iu.test(request.query) ||
-        ['snapshot_changed', 'targeted_review', 'inactive', 'unregistered_project', 'scope_mismatch', 'unsafe_source'].includes(error.message)) throw error
-    const { pinnedResponse } = await import('../policies/availability.mjs')
-    const response = pinnedResponse(await project(), request)
-    if (!response) throw error
-    reply = { epoch: proof.key, response, diagnostic: { route: 'rules-pinned', slot: 'R',
-      head: response.headEventHash, reason: safeReason(error), packedCount: response.context.length,
+    if (control?.retryable(error) || !allowNative || request.slot !== 'R' || existsSync(join(device, 'user-disabled')) ||
+        ['snapshot_changed', 'targeted_review', 'inactive', 'unregistered_project', 'scope_mismatch',
+          'unsafe_source', 'service_deadline'].includes(error.message)) throw error
+    const { nativeRecall } = await import('../engine/global-recall.mjs')
+    const { withFacts } = await import('../engine/inline-facts.mjs')
+    const view = await project()
+    const response = await withFacts(view, nativeRecall(view, request), request.at)
+    const counts = response.recallCounts
+    const route = counts.mandatory > 0 ? 'rules-pinned' : 'native'
+    reply = { epoch: proof.key, response, diagnostic: { route, slot: 'R', native: true,
+      indexedCount: counts.eligible, selectedCount: counts.ranked, pinnedCount: counts.mandatory,
+      head: response.headEventHash, reason: safeReason(error), packedCount: counts.delivered,
       packedBytes: Buffer.byteLength(response.context.join('\n')), count: response.context.length } }
   }
   control?.mark('verify')
   if (reply.epoch !== proof.key) throw Error('snapshot_changed')
+  if (reading && reply.response?.workspaceId !== binding.libraryId) throw Error('scope_mismatch')
+  if ((request.slot === 'R' || request.slot === 'W') && (reply.response?.governanceReview?.targetProjectId !== meta.project ||
+      reply.response.governanceReview?.reasonCode === 'GOVERNANCE_INCOMPLETE')) throw Error('scope_mismatch')
+  if (request.slot === 'read' && (reply.diagnostic?.route !== 'resident' || reply.diagnostic.slot !== 'read' ||
+      !reply.response.headEventHash || reply.diagnostic.head !== reply.response.headEventHash)) throw Error('wrong_reply')
   try {
     await confirmScope(request, resolveCurrent, binding, proof, device)
   } catch (error) {
@@ -219,9 +230,11 @@ export async function attempt(request, resolveCurrent, receipt) {
     const r = answer.response
     if (r?.schemaVersion !== 'tcrn.recall-candidates.v1' || !r.headEventHash ||
         answer.diagnostic.slot !== 'R' || answer.diagnostic.head !== r.headEventHash ||
-        !['rules-pinned', 'model'].includes(answer.diagnostic.route) ||
-        r.governanceReview?.targetProjectId !== request.project ||
+        !['rules-pinned', 'model', 'native'].includes(answer.diagnostic.route) ||
         !Array.isArray(r.context) || !r.context.every(line => typeof line === 'string') ||
+        !Array.isArray(r.references) || r.references.length !== r.context.length ||
+        r.references.some((row, index) => !row?.source || row.source.workspaceId !== r.workspaceId ||
+          !row.ref || !row.revision || !r.context[index].endsWith(' · ' + row.ref)) ||
         !Number.isSafeInteger(r.perPromptBytes) || Buffer.byteLength(r.context.join('\n')) > r.perPromptBytes || r.perPromptBytes <= 0) {
       const { attempts, retries, stage, elapsedMs } = answer.diagnostic
       throw Object.assign(Error('invalid_recall'), { diagnostic: { attempts, retries, stage, elapsedMs } })
@@ -229,14 +242,23 @@ export async function attempt(request, resolveCurrent, receipt) {
     receipt?.source(answer.diagnostic)
     return r
   } catch (error) {
-    receipt?.source({ ...error.diagnostic, route: 'native', slot: 'R', native: true, reason: safeReason(error) })
+    const reason = safeReason(error)
+    // A successor may be newer than the fixed request instant. Blindly
+    // replaying the old reader would return the work without its decision.
+    if (reason === 'snapshot_changed' || error.diagnostic?.retries?.includes('snapshot_changed')) {
+      receipt?.source({ ...error.diagnostic, route: 'error', slot: 'R', reason: 'snapshot_changed' })
+      throw Object.assign(Error('snapshot_changed. Repeat recall with a fresh --at to verify the current decision.'),
+        { reasonCode: 'RECALL_SNAPSHOT_CHANGED' })
+    }
+    receipt?.source({ ...error.diagnostic, route: 'native', slot: 'R', native: true, reason })
   }
 }
 
 export async function cliAttempt(values, receipt) {
   const supported = ['workspace', 'at', 'query', 'project-id', 'view', 'limit', 'status']
   if (Object.keys(values).some(k => !supported.includes(k)) || values.view !== 'candidates' ||
-      !values['project-id'] || (values.status && values.status !== 'valid') ||
+      !values.query?.trim() || !values.query.isWellFormed() || values.query.includes('\0') ||
+      (values.status && values.status !== 'valid') ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/u.test(values.at) ||
       !(Math.abs(Date.now() - Date.parse(values.at)) < 30000) ||
       (values.limit !== undefined && !/^[1-9]\d*$/u.test(values.limit))) return
@@ -258,7 +280,8 @@ export async function manual(args) {
 }
 
 async function runManual(args) {
-  if (args.length === 1 && args[0] === 'emx-status') return send({ slot: 'status' }, 3000)
+  if (args.length === 1 && args[0] === 'emx-status')
+    return send({ slot: 'status', ...(process.env.EMX_DIAGNOSTIC === '1' && { profile: true }) }, 3000)
   if (args[0] === 'emx-telemetry' && args.length === 2 && ['status', 'on', 'off'].includes(args[1])) {
     if (process.env.EINZBERN_HOME && process.env.EINZBERN_HOME !== device) throw Error('different_device')
     if (args[1] !== 'status') setTelemetry(directory, args[1] === 'on')
@@ -274,6 +297,18 @@ async function runManual(args) {
     return { ...result.response, elapsedMs: result.diagnostic.elapsedMs,
       ...(process.env.EMX_DIAGNOSTIC === '1' ? { diagnostic: result.diagnostic } : {}) }
   }
+  if (args[0] === 'emx-advise' && args.length === 2 && args[1] === 'experience') {
+    const { readTaskInput } = await import('./task-input.mjs')
+    const { reviewExperience } = await import('./experience.mjs')
+    return reviewExperience(readTaskInput(), query => hosted({ ...options, slot: 'W', kind: 'card', query }))
+  }
+  if (args[0] === 'emx-event' && args.length === 2 && args[1] === 'recheck') {
+    const { readTaskInput } = await import('./task-input.mjs')
+    const { recheckEvents } = await import('./recheck.mjs')
+    const response = await recheckEvents(readTaskInput(), ({ query }) =>
+      hosted({ ...options, slot: 'R', query, at: new Date().toISOString() }, undefined, true))
+    return { response }
+  }
   if (args[0] === 'emx-advise' && args.length === 2 && ['minutes', 'card'].includes(args[1])) {
     const result = await hosted({ ...options, slot: 'W', kind: args[1], query: readFileSync(0, 'utf8').trim() })
     if (!consent(directory) && process.env.EMX_DIAGNOSTIC !== '1') return { response: result.response }
@@ -284,5 +319,5 @@ async function runManual(args) {
     const { session, event_features } = JSON.parse(readFileSync(0, 'utf8'))
     return hosted({ ...options, slot: 'T', session, event_features })
   }
-  throw Error('usage: emx-status | emx-warm [--wait] | emx-telemetry status|on|off | emx-advise minutes|card | emx-event')
+  throw Error('usage: emx-status | emx-warm [--wait] | emx-telemetry status|on|off | emx-advise minutes|card|experience | emx-event [recheck]')
 }

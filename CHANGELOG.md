@@ -1,5 +1,12 @@
 # Einzbern Experimental
 
+## 6.0.0-experimental.6 (local development, unsigned)
+
+- Search the connected library across projects. Include project entities and unassigned knowledge. Resolve a single registered library for read-only recall from an unregistered directory.
+- Reuse a verified resident view for supported body reads. Check the source and current references again before delivery.
+- Compare related drafts across projects, prepare experience drafts for review and support an explicit follow-up search when a task receives new evidence.
+- Keep the stable 5.11.1 protocol, model bundle 1.0.0 and existing telemetry preference. New devices start with telemetry off.
+
 ## 6.0.0-experimental.5 (development)
 
 - Defer repeated read-only conversation queries and native agent lists to Codex. Preserve legacy settings for rollback, native child observations and all peer write checks.

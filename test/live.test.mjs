@@ -32,6 +32,8 @@ function libraryFixture() {
     native: async () => structuredClone(native),
     async invoke(verb, args, user) {
       this.calls.push(verb)
+      if (verb === 'project-list') return { ...base, records: [{ id: this.projectId, name: 'Test project',
+        revision: 1 }], total: 1, truncated: false }
       if (verb === 'knowledge-list') {
         const records = user ? [] : this.cards
         return { records, snapshot: this.cardHead, offset: 0, total: records.length, truncated: false, reasonCode: 'KNOWLEDGE_LIST_READY' }
@@ -61,7 +63,7 @@ function runner(act = () => {}) {
 test('R resolves an explicit done Story through two revisions even on model abstention', async () => {
   const lib = libraryFixture()
   const runtime = runner(input => {
-    assert.deepEqual(input.candidates.map(c => c.ref), ['minutes:d#D1'])
+    assert.deepEqual(input.candidates.map(c => c.ref), ['project:a', 'minutes:d#D1'])
     return { abstain: true }
   })
   const output = await live(lib, runtime, { query, mode: 'lora', at })
@@ -84,7 +86,7 @@ test('shadow delivery exactly preserves E and includes candidates absent from it
   const lib = libraryFixture()
   const output = await live(lib, runner(), { query, mode: 'shadow', at })
   assert.deepEqual(output.response, lib.response)
-  assert.deepEqual(output.trace.model.result.refs, [story, current, 'minutes:d#D1'])
+  assert.deepEqual(output.trace.model.result.refs, [story, current, 'project:a', 'minutes:d#D1'])
   const control = await live(lib, null, { query, at })
   assert.deepEqual(output.response, control.response)
 })

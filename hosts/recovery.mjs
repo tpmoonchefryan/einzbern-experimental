@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomInt } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { indexKeys, indexCause, indexFailures, indexStage } from '../runtime/index-evidence.mjs'
 
 const transient = new Set(['snapshot_changed', 'index_building', 'index_busy', 'service_closed', 'EPIPE', 'ECONNRESET'])
 const reasons = new Set([...transient, ...indexFailures, 'inactive', 'scope_mismatch', 'unsafe_source', 'unsupported_volume',
+  'LIBRARY_AMBIGUOUS', 'LIBRARY_NOT_REGISTERED', 'USER_DISABLED', 'LIBRARY_REGISTRY_MISMATCH',
+  'unsupported_reference', 'invalid_readback', 'governance_incomplete',
   'different_device', 'private_socket_required', 'invalid_request', 'invalid_projection', 'targeted_review',
   'unregistered_project', 'service_deadline', 'service_unavailable', 'rules_selected', 'response_too_large',
   'wrong_reply', 'invalid_advice', 'invalid_recall', 'invalid_warm', 'index_failed', 'index_deadline',
@@ -18,6 +21,23 @@ export const draftBudget = 60000
 export function safeReason(error) {
   const reason = error?.code ?? error?.message
   return reasons.has(reason) ? reason : 'unknown'
+}
+
+// A unique-library lookup has no project path. Pin its verified directory
+// instead, and reject retries that acquire a different kind of binding.
+function retryScope(binding, proof) {
+  const { libraryId, libraryPath, entry, via, cwd } = binding
+  const { projectId, projectPath } = entry
+  const single = via === 'single-library'
+  const directory = single ? cwd : projectPath
+  if (![libraryId, libraryPath, directory, proof.user].every(v => typeof v === 'string' && v.length))
+    throw Error('scope_mismatch')
+  if (single) {
+    if (projectId !== null || projectPath !== null || !isAbsolute(directory)) throw Error('scope_mismatch')
+  } else if (projectId === null) {
+    if (via !== 'project-path' || !isAbsolute(directory)) throw Error('scope_mismatch')
+  } else if (typeof projectId !== 'string' || !projectId.length) throw Error('scope_mismatch')
+  return [libraryId, libraryPath, projectId, directory, proof.user, single]
 }
 
 // A retry must start at binding resolution, never with a saved projection.
@@ -38,8 +58,7 @@ export async function recover(slot, run, { pause = sleep, now = () => performanc
     return left
   }
   function checkScope(binding, proof) {
-    const scope = [binding.libraryId, binding.libraryPath, binding.entry.projectId, binding.entry.projectPath, proof.user]
-    if (!scope.every(v => typeof v === 'string' && v.length)) throw Error('scope_mismatch')
+    const scope = retryScope(binding, proof)
     original ??= scope
     if (scope.some((v, i) => v !== original[i])) throw Error('scope_mismatch')
   }

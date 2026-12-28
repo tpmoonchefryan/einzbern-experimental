@@ -17,23 +17,30 @@ export function constraints(candidates, query, native = []) {
   return compileConstraints(candidates)(query, native)
 }
 
-export function compileConstraints(candidates) {
-  const byId = new Map(candidates.map(c => [c.ref, c]))
+export function compileConstraints(candidates, byId = new Map(candidates.map(c => [c.ref, c]))) {
+  requireValue(byId.size === candidates.length, 'ambiguous_ref')
   const aliases = new Map()
+  // Keys are only unique inside their originating project. A collision
+  // leaves all matching rows available to the ranker, with no arbitrary pin.
+  function alias(key, ref) {
+    const normalized = key.normalize('NFKC').toUpperCase()
+    if (aliases.has(normalized) && aliases.get(normalized) !== ref) aliases.set(normalized, null)
+    else aliases.set(normalized, ref)
+  }
   const byMinutes = new Map()
   const linked = new Map()
   const unresolved = []
   for (const item of candidates) {
-    aliases.set(item.ref.toUpperCase(), item.ref)
+    alias(item.ref, item.ref)
     if (item.kind === 'minutes') {
       const [id, clause] = item.ref.split('#')
       if (!byMinutes.has(id)) byMinutes.set(id, [])
       byMinutes.get(id).push(item.ref)
-      aliases.set(item.key.toUpperCase() + '#' + clause, item.ref)
-      aliases.set(item.key.toUpperCase(), id)
-      aliases.set(id.toUpperCase(), id)
-    } else {
-      aliases.set(item.key.toUpperCase(), item.ref)
+      alias((item.key ?? id) + '#' + clause, item.ref)
+      alias(item.key ?? id, id)
+      alias(id, id)
+    } else if (item.key && item.key !== item.ref) {
+      alias(item.key, item.ref)
     }
   }
   function successor(ref) {
@@ -65,8 +72,8 @@ export function compileConstraints(candidates) {
     unresolved.push(...missing)
     const pins = new Set()
     const named = new Set()
-    for (const token of query.match(/[A-Za-z0-9_:/-]+(?:#D\d+)?/giu) ?? []) {
-      const ref = aliases.get(token.toUpperCase())
+    for (const token of query.normalize('NFKC').match(/[A-Za-z0-9_:/-]+(?:\.[A-Za-z0-9_:/-]+)*(?:#D\d+)?/giu) ?? []) {
+      const ref = byId.has(token) || byMinutes.has(token) ? token : aliases.get(token.toUpperCase())
       if (!ref) continue
       named.add(ref)
       const group = byMinutes.get(ref)

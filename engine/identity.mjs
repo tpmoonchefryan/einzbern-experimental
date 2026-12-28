@@ -85,12 +85,11 @@ export function inventory(root, userRoot, device, lab) {
 }
 
 export async function bindingFor(req, resolveCurrent) {
-  const resolveLibrary = resolveCurrent ??
-    (await import('../.baselines/einzbern/dist/build/packages/core/src/registry.js')).resolveLibrary
-  const binding = await resolveLibrary(req.cwd)
-  requireValue(binding.via === 'project-path' && binding.entry.projectId &&
+  const { recallBinding } = await import('./recall-binding.mjs')
+  const binding = await recallBinding(req.cwd, resolveCurrent)
+  requireValue((binding.via === 'project-path' || binding.via === 'single-library') &&
     (!req.workspace || resolve(req.workspace) === binding.libraryPath) &&
-    (!req.project || req.project === binding.entry.projectId), 'scope_mismatch')
+    (req.project === undefined || req.project === binding.entry.projectId), 'scope_mismatch')
   return binding
 }
 
@@ -102,7 +101,7 @@ export async function sourceProof(binding, device) {
     lab = labRoot(device)
     labPath(lab, device)
     labPath(lab, root)
-    labPath(lab, binding.entry.projectPath)
+    labPath(lab, binding.entry.projectPath ?? binding.cwd)
     if (lstatSync(user, stats)) labPath(lab, user)
     else requireValue(user.startsWith(lab.root + '/'), 'outside_linux_lab')
   } else {
@@ -119,7 +118,8 @@ export async function sourceProof(binding, device) {
 // store might have moved between the initial resolution and the inventory.
 export async function confirmScope(request, resolveCurrent, binding, proof, device) {
   const [current, user] = await Promise.all([bindingFor(request, resolveCurrent), readUserCrestPath(device)])
-  requireValue(current.libraryId === binding.libraryId && current.libraryPath === binding.libraryPath &&
+  requireValue(current.via === binding.via && current.cwd === binding.cwd &&
+    current.libraryId === binding.libraryId && current.libraryPath === binding.libraryPath &&
     current.entry.projectId === binding.entry.projectId && current.entry.projectPath === binding.entry.projectPath &&
     proof.user === user, 'scope_mismatch')
   requireValue(proof(), 'snapshot_changed')

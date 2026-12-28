@@ -3,6 +3,8 @@ import { snapshot, recheck, verifyReview } from '../engine/library.mjs'
 import { candidateHits, constraints, deliver, nativeRefs } from '../engine/delivery.mjs'
 import { modelInput, ReplayError, requireValue, validatePrediction } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
+import { draftSuggestions } from './advice.mjs'
+import { recallIndex } from '../engine/global-recall.mjs'
 
 function baseline(slot, native) {
   if (slot === 'W') return { suggestions: [] }
@@ -10,10 +12,11 @@ function baseline(slot, native) {
 }
 
 function envelope(slot, native, result, context) {
-  if (slot === 'W') return { suggestions: result.suggestions, headEventHash: native.headEventHash,
+  if (slot === 'W') return { ...result, headEventHash: native.headEventHash,
     governanceReview: native.governanceReview }
   if (!context) return native
-  return { ...native, context, reasonCode: context.length ? 'RECALL_READY' : 'RECALL_NO_STRONG_HIT' }
+  return { ...native, context, references: result.references, recallCounts: result.recallCounts,
+    reasonCode: context.length ? 'RECALL_READY' : 'RECALL_NO_STRONG_HIT' }
 }
 
 function writeCandidates(candidates, kind, coverage) {
@@ -28,7 +31,7 @@ function candidateTrace(c, pins) {
   return { ref: c.ref, revision: c.revision, status: c.status, role, successor: c.successor ?? undefined }
 }
 
-// R and W share the engine's project scope. Neither accepts fixture guards or write flags.
+// R and W share a verified library snapshot. Neither accepts fixture guards or write flags.
 export async function live(library, runtime, options) {
   const { query, at, slot = 'R', mode = 'rules', kind = 'minutes', selection = 'confidence', limit = 8,
     version, shadowMode = 'lora', traceId = randomUUID() } = options
@@ -89,11 +92,16 @@ export async function live(library, runtime, options) {
       abstention_disabled: predicted.abstention_disabled,
     }
     if (slot === 'R') {
-      const output = deliver(candidateHits(candidates), protectedItems, selected, native.perPromptBytes)
+      requireValue(!protectedItems.unresolved.length, 'unresolved_successor')
+      const selection = protectedItems.named.length && !pins.size ? [] : selected
+      const output = deliver(candidateHits(candidates), protectedItems, selection, native.perPromptBytes, limit)
       lines = output.context
-      proposed = { refs: output.refs, bytes: output.bytes, decisions: output.decisions }
+      proposed = { refs: output.refs, bytes: output.bytes, decisions: output.decisions,
+        references: recallIndex(before).references(output.refs),
+        recallCounts: { registered: candidates.length, eligible: optional.length + pins.size,
+          ranked: predicted.ranked.length, mandatory: pins.size, delivered: output.refs.length } }
     } else {
-      proposed = { suggestions: selected }
+      proposed = draftSuggestions(optional, query, selected)
     }
     trace.model.result = proposed
   } catch (error) {

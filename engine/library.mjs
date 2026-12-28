@@ -6,11 +6,13 @@ import { promisify } from 'node:util'
 import { RECALL_INDEXED_WORK_KINDS } from '../.baselines/einzbern/dist/build/packages/core/src/recall.js'
 import { intrinsicScopeMatchesProject } from '../.baselines/einzbern/dist/build/packages/core/src/knowledge-scope.js'
 import { ReplayError, requireValue } from '../runtime/contract.mjs'
+import { projectKnowledge } from './knowledge-view.mjs'
+import { recallBinding } from './recall-binding.mjs'
 
 const execute = promisify(execFile)
 const engine = join(process.env.EINZBERN_HOME || join(homedir(), '.einzbern'), 'engine', 'einzbern.mjs')
-const allowed = new Set(['library-resolve', 'rule-list', 'recall', 'recall-read', 'minutes-list',
-  'work-list', 'knowledge-list'])
+const lists = new Set(['project-list', 'minutes-list', 'work-list', 'knowledge-list'])
+const allowed = new Set(['library-resolve', 'rule-list', 'recall', 'recall-read', ...lists])
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 export async function installed(verb, args, cwd) {
@@ -44,19 +46,19 @@ export async function installed(verb, args, cwd) {
   return result
 }
 
-export async function openLibrary(cwd = process.cwd(), read = installed) {
-  const binding = await read('library-resolve', ['--cwd', cwd], cwd)
-  const rules = await read('rule-list', ['--project', cwd], cwd)
-  requireValue(binding.libraryPath && binding.libraryId && binding.libraryId === rules.workspaceId &&
-    binding.libraryPath === rules.libraryPath && rules.projectId, 'unresolved_binding')
+export async function openLibrary(cwd = process.cwd(), read = installed, bind = recallBinding) {
+  const binding = await bind(cwd)
+  requireValue(binding.libraryId && binding.libraryPath && binding.entry, 'unresolved_binding')
+  const projectId = binding.entry.projectId ?? null
   const workspace = ['--workspace', binding.libraryPath]
-  const project = [...workspace, '--project-id', rules.projectId]
+  const project = projectId ? [...workspace, '--project-id', projectId] : workspace
   return {
-    projectId: rules.projectId, workspaceId: rules.workspaceId, path: binding.libraryPath,
-    invoke: (verb, flags, user = false) => read(verb, [...(user ? workspace : project), ...flags], cwd),
+    projectId, workspaceId: binding.libraryId, path: binding.libraryPath,
+    invoke: (verb, flags, user = false) =>
+      read(verb, [...(user || lists.has(verb) ? workspace : project), ...flags], cwd),
     native: (query, at, flags = []) => read('recall', [...project, '--at', at, '--query', query,
       '--view', 'candidates', ...flags], cwd),
-    verify: (item, head, at) => read('recall-read', [...workspace, '--at', at, '--target-project-id', rules.projectId,
+    verify: (item, head, at) => read('recall-read', [...workspace, '--at', at, '--target-project-id', projectId,
       '--governance-project-id', item.sourceProjectId, '--head-event-hash', head, '--refs', item.ref], cwd),
   }
 }
@@ -78,7 +80,7 @@ export async function verifyReview(library, response, at) {
   }
 }
 
-async function cards(library, at, scope, reason) {
+async function cards(library, at, scope, reason, head) {
   if (reason !== 'KNOWLEDGE_LIST_READY') return { records: [], reason: reason ?? 'unknown' }
   const records = []
   let snapshot
@@ -87,6 +89,10 @@ async function cards(library, at, scope, reason) {
       '--offset', String(records.length), '--limit', '100'], scope === 'user')
     requireValue(page.reasonCode === 'KNOWLEDGE_LIST_READY' && page.snapshot &&
       (!snapshot || page.snapshot === snapshot) && page.offset === records.length, 'knowledge_changed')
+    if (scope !== 'user' && page.sourceVersion) {
+      requireValue(page.sourceVersion.workspaceId === library.workspaceId &&
+        page.sourceVersion.headEventHash === head, 'snapshot_changed')
+    }
     snapshot = page.snapshot
     records.push(...page.records)
     if (!page.truncated) {
@@ -98,7 +104,7 @@ async function cards(library, at, scope, reason) {
 }
 
 export async function cardState(library, native, at) {
-  const project = await cards(library, at, 'project', native.knowledgeReasonCode)
+  const project = await cards(library, at, 'project', native.knowledgeReasonCode, native.headEventHash)
   const user = await cards(library, at, 'user', native.userKnowledgeReasonCode)
   // The cursor includes the query instant. Compare it within the same read only.
   return {
@@ -107,11 +113,38 @@ export async function cardState(library, native, at) {
   }
 }
 
-function projectRows(page, library, head) {
-  requireValue(page.workspaceId === library.workspaceId && page.headEventHash === head, 'snapshot_changed')
-  requireValue(!page.truncated && page.total === page.records.length, 'incomplete_snapshot')
-  requireValue(page.records.every(item => item.projectId === library.projectId), 'scope_mismatch')
-  return page.records
+async function listRows(library, head, verb, flags = []) {
+  const records = []
+  let total
+  for (;;) {
+    const page = await library.invoke(verb, [...flags, '--offset', String(records.length), '--limit', '100'])
+    requireValue(page.workspaceId === library.workspaceId && page.headEventHash === head, 'snapshot_changed')
+    total ??= page.total
+    requireValue(page.total === total && Array.isArray(page.records), 'incomplete_snapshot')
+    records.push(...page.records)
+    if (!page.truncated) {
+      requireValue(records.length === total, 'incomplete_snapshot')
+      return records
+    }
+    requireValue(page.records.length && records.length < total, 'incomplete_snapshot')
+  }
+}
+
+function visibleCards(knowledge, projectId) {
+  const cards = []
+  const ids = new Set()
+  for (const scope of ['project', 'user']) {
+    for (const entry of knowledge[scope].records) {
+      const card = entry.metadata ?? entry
+      requireValue(scope === 'user' ? card.scope === 'user' :
+        ['project', 'role', 'workspace'].includes(card.scope), 'scope_mismatch')
+      if (card.scope === 'role' && !intrinsicScopeMatchesProject(card, projectId)) continue
+      if (scope === 'user' && ids.has(card.id)) continue
+      if (scope === 'project') ids.add(card.id)
+      cards.push(entry)
+    }
+  }
+  return cards
 }
 
 export async function snapshot(library, native, at, cache) {
@@ -119,20 +152,38 @@ export async function snapshot(library, native, at, cache) {
   const head = native.headEventHash
   const key = library.workspaceId + '/' + library.projectId + '/' + head
   const knowledge = await cardState(library, native, at)
-  if (cache?.key === key && knowledge.revision === cache.snapshot.cardRevision) {
+  if (cache?.key === key && knowledge.revision === cache.snapshot.cardRevision &&
+      Date.parse(at) >= Date.parse(cache.snapshot.at) && Date.parse(at) <= cache.snapshot.expires) {
     return { ...cache.snapshot, cursor: knowledge.cursor }
   }
-  const [minutesPage, workPage] = await Promise.all([
-    library.invoke('minutes-list', ['--status', 'all']), library.invoke('work-list', []),
+  const [projects, minutes, work] = await Promise.all([
+    listRows(library, head, 'project-list'),
+    listRows(library, head, 'minutes-list', ['--status', 'all']),
+    listRows(library, head, 'work-list'),
   ])
-  const minutes = projectRows(minutesPage, library, head)
-  const work = projectRows(workPage, library, head)
-  const result = assemble(library, head, minutes, work, knowledge)
+  const registered = new Set(projects.map(row => row.id))
+  const known = row => !row.projectId || registered.has(row.projectId)
+  requireValue(minutes.every(known) && work.every(known), 'scope_mismatch')
+  const result = assemble(library, head, minutes, work, knowledge, { projects, at })
   if (cache) Object.assign(cache, { key, snapshot: result })
   return result
 }
 
-export function assemble(library, head, minutes, work, knowledge) {
+export function assemble(library, head, minutes, work, knowledge, options = {}) {
+  if (library.workspaceId) {
+    const view = projectKnowledge({ workspaceId: library.workspaceId, head, minutes,
+      projects: options.projects, at: options.at ?? new Date().toISOString(),
+      work: work.filter(item => RECALL_INDEXED_WORK_KINDS.includes(item.kind)),
+      cards: visibleCards(knowledge, library.projectId) })
+    return {
+      ...view, projectId: library.projectId, cardRevision: knowledge.revision, cursor: knowledge.cursor,
+      coverage: { projects: options.projects?.length ?? 0, minutes: minutes.length, work: work.length,
+        project: knowledge.project.reason, user: knowledge.user.reason, registered: view.candidates.length,
+        eligible: view.candidates.filter(c => c.status === 'valid').length },
+    }
+  }
+  // Preserve the original .5 projection for offline evaluation fixtures
+  // that have no workspace authority, time or library binding.
   const candidates = []
   for (const record of minutes) {
     for (const d of record.decisions) {

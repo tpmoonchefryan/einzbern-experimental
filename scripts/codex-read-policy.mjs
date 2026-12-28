@@ -100,7 +100,7 @@ export function stageCodexReads(dest, packages) {
       text => codexReadPolicy(text, name))
   }
   const reads = 'Codex controls visibility and authorization for list_threads, read_thread, wait_threads and native agent lists. ' +
-    'Experimental.5 adds no role, roster, result-state or repetition limit to these reads. ' +
+    'Since Experimental.5, the engine adds no role, roster, result-state or repetition limit to these reads. ' +
     'They grant no permission to dispatch, send, change settings or write governance records.'
   patch(dest, 'specs/engine-hook-events-v2.md', s => edit(s,
     /Codex `read_thread` and `wait_threads` use a separate durable query guard[\s\S]*?(?=Before a coordinator ends,)/gu,

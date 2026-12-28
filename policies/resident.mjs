@@ -1,22 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { deliver } from '../engine/delivery.mjs'
+import { recallIndex } from '../engine/global-recall.mjs'
 import { projectedMode, requireValue } from '../runtime/contract.mjs'
 import { selectedRefs } from './replay.mjs'
 import { challengeFor, comparisonLinks, comparisonTitle, comparisonVerdict, currentComparison,
   fragmentOnly, leadingGroup, relatedNote, scopedFragmentChoice, semanticChoice, unsupportedTerm } from './semantic.mjs'
 import { querySubject, retrievalSubject, subjectChoice } from './subject.mjs'
 import { assist, retryTarget } from './focus.mjs'
-
-const advicePools = new WeakMap()
-export function forAdvice(generation, kind) {
-  requireValue(kind === 'minutes' || kind === 'card', 'invalid_write_kind')
-  if (!advicePools.has(generation)) advicePools.set(generation, new Map())
-  const pools = advicePools.get(generation)
-  if (!pools.has(kind)) {
-    pools.set(kind, Object.freeze(generation.eligible.filter(c => c.kind === kind && c.scope !== 'user')))
-  }
-  return pools.get(kind)
-}
+import { forAdvice, draftSuggestions } from './advice.mjs'
+export { forAdvice }
 
 // Only this function turns ranked references into text. A native fallback gets
 // the original request, never a partially validated experimental response.
@@ -31,11 +23,13 @@ export async function decide(generation, runtime, req, start = performance.now()
   requireValue(!read || hard.pins.length <= limit, 'mandatory_exceeds_limit')
   const pool = read ? generation.eligible : forAdvice(generation, kind)
   const id = randomUUID()
-  const scope = workspaceId + '/' + projectId
+  const scope = generation.indexScope ?? workspaceId + '/' + projectId
   const mode = projectedMode(slot, kind, runtime.readPolicy)
   const eligible = read && mode === 'fusion' && !hard.named.length && !hard.pins.length && query.length <= 384
-  const compare = eligible && pool.length >= 3 && pool.length <= 12
-  const groups = eligible && limit >= 2 && pool.length > 12 && comparisonLinks(generation, hard)
+  const index = read && recallIndex(generation)
+  const entity = eligible && index.entityEvidence(query)
+  const compare = eligible && !entity && pool.length >= 3 && pool.length <= 12
+  const groups = eligible && !entity && limit >= 2 && pool.length > 12 && comparisonLinks(generation, hard)
   const job = compare ? { ...execution, subject: querySubject(query) ?? query }
     : groups ? { ...execution, compareGroups: true } : execution
   const prediction = await runtime.projected(slot, scope, pool, query, at, id, hard.pins, kind,
@@ -43,7 +37,12 @@ export async function decide(generation, runtime, req, start = performance.now()
   const n = read ? Math.max(0, Math.min(limit, Math.max(3, hard.pins.length)) - hard.pins.length) : 3
   const focusRead = read && (mode === 'fusion' || mode === 'assisted')
   const ranked = n === 0 ? [] : selectedRefs(prediction, { selection: 'ranked', limit: n })
-  let { chosen, focus } = focusRead
+  // Keep the model's complete decision and abstention in the trace. A single
+  // declared entity can be resolved without trusting a lexical near match.
+  const resolved = entity && (!prediction.abstain || prediction.reason_code === 'NO_TERM_SUPPORT')
+  let { chosen, focus } = resolved
+    ? { chosen: entity.selected.slice(0, n), focus: entity.reason }
+    : focusRead
     ? assist(pool, query, ranked, ref => prediction.ranked.some(item => item.ref === ref))
     : { chosen: ranked }
   if (read && mode === 'fusion' && !focus && !prediction.abstain && limit >= 4 &&
@@ -62,7 +61,7 @@ export async function decide(generation, runtime, req, start = performance.now()
   let comparison
   const retryable = (mode === 'assisted' && prediction.reason_code === 'ABSTAIN') ||
     (mode === 'fusion' && prediction.reason_code === 'NO_TERM_SUPPORT')
-  if (read && retryable && n && !hard.named.length && prediction.abstain) {
+  if (read && !resolved && retryable && n && !hard.named.length && prediction.abstain) {
     const match = retryTarget(pool, query)
     if (match && !generation.constraints(match.term).named.length) {
       requireValue(generation.valid(), 'snapshot_changed')
@@ -75,7 +74,7 @@ export async function decide(generation, runtime, req, start = performance.now()
       }
     }
   }
-  if (read && mode === 'fusion' && !chosen.length && !hard.named.length && !hard.pins.length &&
+  if (read && !resolved && mode === 'fusion' && !chosen.length && !hard.named.length && !hard.pins.length &&
       prediction.abstain && prediction.reason_code === 'NO_TERM_SUPPORT') {
     const evidence = prediction.cross_language
     let recovery = semanticChoice(evidence, pool, hard.links, n)
@@ -154,14 +153,27 @@ export async function decide(generation, runtime, req, start = performance.now()
   let response
   let result
   if (read) {
+    // Keep explicit abstentions, cross-language checks and bounded assistance.
+    // Fuse the ordinary semantic selections with the same native pool.
+    let scored = resolved ? entity.selected.length : 0
+    if (mode === 'fusion' && !focus && !prediction.abstain && chosen.length) {
+      const fused = index.fuse(query, projectId, chosen, hard)
+      scored = fused.ranked
+      chosen = fused.selected.filter(ref => !hard.pins.includes(ref)).slice(0, n)
+    }
+    if (hard.named.length && !hard.pins.length) chosen = []
     const packed = deliver(generation.hits, hard, chosen, header.perPromptBytes,
       focusRead ? limit : Infinity)
     requireValue(packed.refs.length <= limit, 'mandatory_exceeds_limit')
     const { context, ...rest } = packed
     result = rest
-    response = { ...header, context, reasonCode: context.length ? 'RECALL_READY' : 'RECALL_NO_STRONG_HIT' }
+    const recallCounts = { registered: generation.pool.length, eligible: pool.length,
+      ranked: prediction.ranked.length, fused: scored, mandatory: hard.pins.length, delivered: packed.refs.length }
+    response = { ...header, context, references: index.references(packed.refs), recallCounts,
+      reasonCode: context.length ? 'RECALL_READY' : 'RECALL_NO_STRONG_HIT' }
   } else {
-    result = { suggestions: chosen }
+    result = draftSuggestions(pool, query, chosen)
+    chosen = result.suggestions
     response = { ...result, headEventHash: header.headEventHash, governanceReview: header.governanceReview }
   }
   const model = { ...prediction, retry, ...(comparison && { comparison }), selected: chosen, mode, selection: focus ?? 'ranked', result,

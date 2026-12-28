@@ -14,6 +14,7 @@ import { diagnose } from '../traces/diagnose.mjs'
 import { Journal, opaque } from '../traces/store.mjs'
 import { fingerprint, loadSample, reviewedExample, storeSample } from '../training/samples.mjs'
 import { hookOutput, promptOf, trigger } from './protocol.mjs'
+import { completeLive } from './reference.mjs'
 
 const options = Object.fromEntries([
   'mode', 'r-mode', 'w-mode', 't-mode', 'shadow-mode', 'version', 'run', 'input', 'fixtures', 'selection',
@@ -180,9 +181,10 @@ async function runEngine(runtime, journal, command, args) {
     return
   }
   const slot = command === 'advise' ? 'W' : 'R'
-  const result = await live(library, runtime, {
+  const output = await live(library, runtime, {
     ...common(args, slot), slot, query, at: args.at ?? new Date().toISOString(), kind: args.kind,
   })
+  const result = await completeLive(library, cwd, output)
   if (command === 'advise') {
     result.response.trace_id = result.trace.trace_id
     result.response.fallback = result.trace.fallback
@@ -205,7 +207,8 @@ async function runEngine(runtime, journal, command, args) {
 
 async function serveLive(runtime, journal, args) {
   requireValue(!args.input && !args.fixtures && !args.capture, 'live_stdin_only')
-  const library = await openLibrary(resolve(args.cwd ?? process.cwd()))
+  const cwd = resolve(args.cwd ?? process.cwd())
+  const library = await openLibrary(cwd)
   requireValue(!args.workspace || resolve(args.workspace) === library.path, 'workspace_mismatch')
   requireValue(!args['project-id'] || args['project-id'] === library.projectId, 'scope_mismatch')
   const cache = {}
@@ -239,6 +242,7 @@ async function serveLive(runtime, journal, args) {
         output = await live(library, runtime, {
           ...config, cache, at, slot, traceId: id, query: request.input_text, kind: request.kind,
         })
+        output = await completeLive(library, cwd, output)
         response = output.response
       }
       const text = JSON.stringify({ trace_id: id, slot, response, fallback: output.trace.fallback })

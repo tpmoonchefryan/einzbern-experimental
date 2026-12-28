@@ -121,10 +121,20 @@ def failure_code(exc):
 class DocumentIndex:
     """Exact dense retrieval over the current request only. Cached rows never grant visibility."""
 
-    def __init__(self, path):
+    def __init__(self, path, max_rows=524288):
+        if not isinstance(max_rows, int) or max_rows < 1:
+            raise ValueError("invalid embedding cache bound")
         self.path = path
+        self.max_rows = max_rows
         self._db = None
         self.stage = "model"
+
+    def _trim(self, db):
+        # Fixed-size document vectors, oldest insertions first. A rowid range
+        # seek avoids scanning the table or rewriting timestamps on every hit.
+        # Holes left by corruption repair can only reduce the retained count.
+        db.execute("DELETE FROM embeddings WHERE rowid <= (SELECT max(rowid) FROM embeddings) - ?",
+                   (self.max_rows,))
 
     @property
     def db(self):
@@ -138,6 +148,12 @@ class DocumentIndex:
                 # The three independent workers must not race to switch
                 # journal modes on a new file. Respect the existing mode.
                 db.execute("CREATE TABLE IF NOT EXISTS embeddings (id TEXT PRIMARY KEY, vector BLOB, digest BLOB)")
+                # A previous release may have left an oversized database.
+                # Do not acquire the writer lock to open an ordinary read.
+                if db.execute("SELECT 1 FROM embeddings WHERE rowid <= "
+                              "(SELECT max(rowid) FROM embeddings) - ? LIMIT 1", (self.max_rows,)).fetchone():
+                    with db:
+                        self._trim(db)
             except Exception:
                 db.close()
                 raise
@@ -194,6 +210,7 @@ class DocumentIndex:
             self.stage = "index_write"
             with self.db:
                 self.db.executemany("INSERT OR IGNORE INTO embeddings VALUES (?,?,?)", values)
+                self._trim(self.db)
         self.stage = "ranking"
         return result, len(missing)
 

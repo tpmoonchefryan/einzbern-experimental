@@ -17,6 +17,34 @@ spec.loader.exec_module(cpu)
 
 
 class AssistedScores(unittest.TestCase):
+    def test_shared_vector_cache_is_bounded_and_rebuilds_only_misses(self):
+        spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        model = SimpleNamespace(index_id="one", doc_prefix="passage: ", document=None, tokenizer=None, length=320)
+        worker.session = lambda _: None
+        worker.cpu.encode_onnx = lambda _a, _b, texts, _c: np.ones((len(texts), 384), dtype=np.float32)
+        rows = [dict(ref=str(i), text="fixture", revision="1", status="valid") for i in range(4)]
+        with tempfile.TemporaryDirectory() as root:
+            db = Path(root) / "index.sqlite"
+            older = worker.DocumentIndex(db)
+            self.assertEqual(older.matrix(model, rows, "library")[1], 4)
+            older.db.close()
+            a = worker.DocumentIndex(db, max_rows=3)
+            b = worker.DocumentIndex(db, max_rows=3)
+            try:
+                self.assertEqual(a.db.execute("SELECT count(*) FROM embeddings").fetchone()[0], 3)
+                self.assertEqual(a.matrix(model, rows[1:], "library")[1], 0)
+                self.assertEqual(b.matrix(model, rows[:1], "library")[1], 1)
+                self.assertEqual(a.matrix(model, [rows[2], dict(rows[3], revision="2")], "library")[1], 1)
+                self.assertEqual(b.db.execute("SELECT count(*) FROM embeddings").fetchone()[0], 3)
+                self.assertEqual(b.matrix(model, rows[-1:], "other-library")[1], 1)
+                self.assertEqual(a.matrix(model, rows, "library")[0].shape, (4, 384))
+                self.assertEqual(b.db.execute("SELECT count(*) FROM embeddings").fetchone()[0], 3)
+            finally:
+                a.db.close()
+                b.db.close()
+
     def test_busy_codes_preserve_cause_but_never_infer_a_lock_from_text(self):
         spec = importlib.util.spec_from_file_location("worker", path.with_name("worker.py"))
         worker = importlib.util.module_from_spec(spec)

@@ -17,7 +17,7 @@ npm run helper:verify -- dist/helper
 
 输出目录应为空。渲染从 Git 提交读取 Skill、许可、文档模板和 CI。分发仓的 `.github/engine-source.json` 写入引擎仓、40 位提交和精确版本。验证器比较完整文件集合、文件字节、脚本语法和 Skill JSON 归档摘要。更新时在空目录重新生成，将审核过的文件同步至分发工作树，提交前用同一引擎提交验证该工作树。不要手改生成文件。
 
-预检在临时 HOME 内使用真实安装器，验证同输入两次打包一致、默认不记录事件、版本不符或签名无效时拒绝安装、已有常驻服务时拒绝覆盖、规则回放以及切回 5.11.1。离线演练仅使用本次从锁定源码构建的本地社区包及独立摘要。不得把验签失败的下载改名重试。候选归档和 `preflight.json` 在 Git 之外保存。
+预检从打好的引擎包逐项核对唯一受管 Skill 与独立 Skill 归档，并核对包内模型清单。结果见 `preflight.json` 的 `companion.files` 和 `companion.packagedModelManifestSha256`。随后在临时 HOME 内使用真实安装器，验证同输入两次打包一致、默认不记录事件、版本不符或签名无效时拒绝安装、已有常驻服务时拒绝覆盖、规则回放以及切回 5.11.1。离线演练仅使用本次从锁定源码构建的本地社区包及独立摘要。不得把验签失败的下载改名重试。候选归档和 `preflight.json` 在 Git 之外保存。
 
 跨平台比对时，请同时核对 `preflight.json` 中的 `engine.sha256`、`engine.installTreeDigest` 和 `skill.sha256`。引擎沿用正式版的确定性 ustar 与 gzip 格式。打包器固定时间和系统标记，公开归档不编入本机动态库。固定上游提交的构建树和安装树摘要记录在 `upstream.json`。
 

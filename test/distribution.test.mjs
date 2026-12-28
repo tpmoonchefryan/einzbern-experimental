@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { archiveNames, checkAssets, checkTag, names, owner } from '../scripts/signing/statement.mjs'
-import { CHANNEL_VERSION, requiresOfficialSignature, verifyOfficial } from '../skill/mana-orchestrate/scripts/install.mjs'
+import { CHANNEL_VERSION, requiresOfficialSignature, selection, verifyOfficial } from '../skill/mana-orchestrate/scripts/install.mjs'
 
 const { name, version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
 
@@ -16,6 +16,17 @@ test('the experimental packages share an exact version and require release evide
     assert.throws(() => verifyOfficial(Buffer.from('{}'), kind, '0'.repeat(64), version),
       err => err.reasonCode === 'OFFICIAL_SIGNATURE_INVALID')
   }
+})
+
+test('the previous Experimental build is a valid source but needs its own installer as a destination', () => {
+  const previous = '6.0.0-experimental.5'
+  for (const [destination, channel] of [[CHANNEL_VERSION, 'experimental'], ['5.11.1', 'stable']]) {
+    const chosen = selection(['--version', destination, '--switch-from', previous])
+    assert.equal(chosen.from, previous)
+    assert.equal(chosen.channel, channel)
+    assert.equal(chosen.options.version, destination)
+  }
+  assert.throws(() => selection(['--version', previous]), { reasonCode: 'INSTALL_VERSION_MISMATCH' })
 })
 
 test('the tag gate checks channel identities, annotated tag objects and both source commits', () => {

@@ -6,6 +6,9 @@ import { codexReadPolicy, stageCodexReads } from './codex-read-policy.mjs'
 import { gatePipeline } from './gate-pipeline.mjs'
 import { legacyAcceptance } from './legacy-acceptance.mjs'
 import { referenceReader } from './reference-reader.mjs'
+import { referenceGuards } from './reference-guards.mjs'
+import { readerAuthority } from './reader-authority.mjs'
+import { recallCli, recallHook, recallLauncher } from './recall-entry.mjs'
 import { createHash } from 'node:crypto'
 import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempDisposableSync, lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -139,7 +142,11 @@ writeFileSync(streamReader, segmentReader(readFileSync(streamReader, 'utf8'), fa
 const availability = join(overlay, core, 'packages/core/src/source-verification-native.js')
 writeFileSync(availability, availabilityReader(readFileSync(availability, 'utf8'), false))
 const knowledge = join(overlay, core, 'packages/core/src/knowledge-core.js')
-writeFileSync(knowledge, crest(readFileSync(knowledge, 'utf8')))
+writeFileSync(knowledge, crest(readerAuthority(readFileSync(knowledge, 'utf8'))))
+const cliSource = join(base, core, 'packages/cli/src/index.js')
+writeFileSync(join(dest, 'scripts/reference-guards.mjs'), referenceGuards(readFileSync(cliSource, 'utf8')), { flag: 'wx' })
+const hookLauncher = join(dest, 'launchers/hook.mjs')
+writeFileSync(hookLauncher, recallLauncher(readFileSync(hookLauncher, 'utf8'), replaceOnce))
 for (const module of ['codex-peer-batch.js', 'codex-peer-hooks.js']) {
   const path = join(overlay, core, 'packages/core/src', module)
   writeFileSync(path, peerCompatibility(readFileSync(path, 'utf8'), false))
@@ -159,18 +166,19 @@ for (const [name, pin] of Object.entries(pins)) {
   }
   text = text.replaceAll('running: framework_version_js_1.FRAMEWORK_VERSION,', 'running: "' + version + '",')
   // Inside the official prompt boundary, after user-switch, peer recovery,
-  // project confirmation, empty-prompt and repeated-invocation checks.
+  // library confirmation, empty-prompt and repeated-invocation checks.
   if (name === 'einzbern-hook') {
+    text = recallHook(text, replaceOnce)
     // Skip optional per-prompt traces. Preserve independent guard decisions
     // and safety diagnostics, including blocked writes and denied dispatch.
     const note = 'function noteRecall(device, event, cwd, reasonCode, host, observation, versions = {}) {'
     text = replaceOnce(text, note, note + '\n    if (!/(?:DENIED|FAILED|BLOCKED|INVALID|ERROR)/u.test(reasonCode) && !(' +
       consent.toString() + ')()) return;')
     const guard = 'const authorityPromise = (0, recall_authority_js_1.readRecallAuthority)(library.libraryPath);'
-    text = replaceOnce(text, guard, `if (projectId && request.event === 'UserPromptSubmit') {
+    text = replaceOnce(text, guard, `if (request.event === 'UserPromptSubmit') {
         const bridge = await import('../emx/hosts/bridge.mjs').catch(() => null)
-        const response = await bridge?.attempt({ host: request.host, project: projectId, cwd: request.cwd,
-            workspace: library.libraryPath, query: prompt, session: request.session, at }, registry_js_1.resolveLibrary, request.emxReceipt)
+        const response = await bridge?.attempt({ host: request.host, project: projectId ?? null, cwd: request.cwd,
+            workspace: library.libraryPath, query: prompt, session: request.session, at }, undefined, request.emxReceipt)
         if (response) {
             const lines = response.context
             return lines.length ? { answer: { lines, output: hookProtocolOutput(request.host, request.event, lines) },
@@ -203,6 +211,7 @@ for (const [name, pin] of Object.entries(pins)) {
             return renderEmxReply();`)
   }
   if (name === 'einzbern') {
+    text = recallCli(text, replaceOnce)
     const admission = 'const codexAdmission = values["codex-admission"] === undefined ? undefined :'
     text = replaceOnce(text, admission, `const codexAdmission = values["codex-admission"] === undefined ?
             (executionTarget === "traditional" ? await import('../emx/engine/codex-admission.mjs')
@@ -215,7 +224,7 @@ for (const [name, pin] of Object.entries(pins)) {
     if (response) {
         const warning = emxReceipt?.notice(query, response.context, response.perPromptBytes)
         io.write((0, index_js_1.canonicalJson)(warning ? { ...response, ...warning } : response))
-        await emxReceipt?.finish(response.context)
+        await emxReceipt?.finish(response.context, response.recallCounts?.eligible)
         return
     }
     ` + start)

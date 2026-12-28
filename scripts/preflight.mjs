@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pair } from './helper.mjs'
 import { pack } from './pack-release.mjs'
+import { verifyCompanion } from './verify-companion.mjs'
 import { archiveNames, modelInputs, modelDigests } from './signing/statement.mjs'
 import { CHANNEL_VERSION as version, verifyOfficial } from '../skill/mana-orchestrate/scripts/install.mjs'
 
@@ -69,6 +70,8 @@ try {
   const emitted = node([join(helper, source, 'scripts/create-skill-archive.mjs'), '--output', join(out, archive)]).trim()
   assert.equal(emitted, result.archiveSha256)
   assert.equal(hash(join(out, archive)), emitted)
+  const companion = verifyCompanion(readFileSync(join(out, engine)), readFileSync(join(out, archive)),
+    version, modelProof.modelManifestSha256)
   assert.throws(() => verifyOfficial(Buffer.from('{}'), 'engine', packInfo.sha256, version))
   const community = join(work, 'experimental.community.tar.gz')
   copyFileSync(join(out, engine), community)
@@ -161,7 +164,7 @@ try {
   run([cli, 'engine-rollback', '--at', new Date().toISOString()])
   assert.equal(run([cli, 'engine-list']).current.version, '5.11.1')
   const receipt = { schemaVersion: 'einzbern.experimental.preflight.v1', version, commit: result.source.commit,
-    engine: packInfo, skill: { archive, sha256: emitted }, reproducible: true, freshInstall: true,
+    engine: packInfo, skill: { archive, sha256: emitted }, companion, reproducible: true, freshInstall: true,
     models: { ...modelProof, verifiedInstallation: Boolean(fullModels) },
     defaultTelemetry: false, rollback: '5.11.1', signed: false, published: false }
   writeFileSync(join(out, 'preflight.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' })
