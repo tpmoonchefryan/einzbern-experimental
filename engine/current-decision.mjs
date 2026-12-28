@@ -75,8 +75,25 @@ function applicable(row, target) {
   return !target.projectId || row.source?.projectId === target.projectId || row.projectIds?.includes(target.projectId)
 }
 
+// Only elide the addressed decision's own descriptor. Keep any predicate,
+// competing value, further address or dissent in the notice for review.
+function describesAffirmation(notice, decision) {
+  if (affirmation(notice)) return true
+  if (!decision.object) return false
+  const object = RegExp.escape(decision.object.normalize('NFKC'))
+  for (const { field } of decision.fields) {
+    const name = RegExp.escape(field.normalize('NFKC'))
+    const descriptor = new RegExp(String.raw`(?:关于\s*)?[\s「『“"(]*${object}[\s」』”"]*(?:的|['’]s)?[\s「『“"]*${name}[\s」』”")]*`, 'iu')
+    if (!descriptor.test(notice)) continue
+    const compact = notice.replace(descriptor, '').trim().replace(/\(\s*#\s*\)/u, '#')
+      .replace(/^#\s*(?:中?的|中)?[\s,:]*/u, '#')
+    if (affirmation(compact)) return true
+  }
+  return false
+}
+
 function affirmation(notice) {
-  return /^(?:确认\s*)?#\s*(?:的?决定)?\s*(?:并)?(?:未|没有)(?:被)?撤[回销]\s*[,;]?\s*(?:仍然?|继续)(?:沿用|有效|生效|执行|适用|保持有效)[。.]?$/u.test(notice) ||
+  return /^(?:确认\s*)?#\s*(?:的?决定)?\s*(?:并)?(?:未|没有)(?:被)?撤[回销]\s*[,;]?\s*(?:仍然?(?:继续)?|继续)(?:沿用|有效|生效|执行|适用|保持有效)[。.]?$/u.test(notice) ||
     /^#\s+(?:(?:was|is|has been)\s+not|has not been)\s+(?:withdrawn|revoked)[, ]+(?:and\s+)?(?:remains valid|is still valid|continues in effect)\.?$/iu.test(notice)
 }
 
@@ -96,12 +113,20 @@ function uncertainRecord(view, id) {
     if (!row) break
     // A standalone notice with a single explicit address is checked by
     // objections() for that address. It cannot refer implicitly to siblings.
+    if (!unverifiedRelation(row) || stateAt(row, view) !== 'valid') continue
     const notice = row.text.normalize('NFKC').trim().replace(/(?:minutes:)?[\w.-]+#D[1-9]\d*/iu, '#')
     if (affirmation(notice) || /^#\s*(?:(?:已|已经)?撤[回销]|(?:was |is )?(?:withdrawn|revoked))[。.]?$/iu.test(notice)) continue
-    if (unverifiedRelation(row) && stateAt(row, view) === 'valid') {
-      uncertain = true
-      break
+    const address = row.text.match(/(?:minutes:)?[\w.-]+#D[1-9]\d*/iu)?.[0]
+    if (address && /未|没有|not\b/iu.test(notice)) {
+      // Resident snapshots have no alias index. Include only exact native
+      // addresses and external keys from this project, never a title match.
+      const same = view.byRef.values().filter(item => item.kind === 'minutes' &&
+        item.source.projectId === row.source.projectId &&
+        (item.ref === address || item.key + item.ref.slice(item.ref.lastIndexOf('#')) === address)).take(2).toArray()
+      if (same.length === 1 && describesAffirmation(notice, businessData(same[0].text))) continue
     }
+    uncertain = true
+    break
   }
   view.uncertain.set(id, uncertain)
   return uncertain
@@ -131,7 +156,7 @@ function objections(view, row, decision) {
     // A narrow, whole-notice affirmation is not an objection. Additional
     // clauses (including a subsequent reversal) still require review.
     const notice = note.text.normalize('NFKC').replace(match, '#').trim()
-    if (affirmation(notice)) continue
+    if (describesAffirmation(notice, decision)) continue
     const scope = businessData(note.text).scope
     if (scope && scope !== decision.scope) continue
     if (note.time?.recordedAt && row.time?.recordedAt &&
@@ -261,8 +286,8 @@ function mentionOnly(text, object, field) {
   if (/撤回|撤销|异议|质疑|作废|失效|更正|不再|改为|冲突|\b(?:withdraw\w*|revok\w*|invalid|dispute\w*)\b/iu.test(rest)) return false
   if (/[?？]$/u.test(rest) && !/[,;。]/u.test(rest)) return true
   if (/^(?:的|['’]s)?\s*[。.]?$/iu.test(rest)) return true
-  return /议题|议程|讨论|研讨|提问|请问|待查|\b(?:agenda|discuss\w*|question)\b/iu.test(rest) &&
-    !predicate.test(rest.replace(/(?:议题|议程|agenda|question)\s*[:：]/iu,'')) && !missing.test(rest)
+  return /议题|议程|主题|话题|讨论|研讨|提问|请问|待查|\b(?:agenda|topic|discuss\w*|question)\b/iu.test(rest) &&
+    !predicate.test(rest.replace(/(?:议题|议程|主题|话题|agenda|question|topic)\s*(?:[:：]|是|为|is\b)/iu,'')) && !missing.test(rest)
 }
 
 const missing = /无对应|缺少|缺失|空缺|未(?:设置|指定|登记|分配|提供|配置|确定|知|填|记录)|没有|不设|未设|暂无|尚无|无此|不详|不存在|(?:为|是|[:：])\s*无(?:$|[。；])|\b(?:no|none|not|without|missing|unknown|unset|unassigned|unavailable)\b/iu
@@ -284,11 +309,17 @@ function fragment(row, object, field) {
     }
     const pieces = clauses(sentence, object, field)
     let matched = false
+    let topic = false
     for (let i = 0; i < pieces.length; i++) {
       const part = pieces[i].trim()
       const text = part.normalize('NFKC')
       const key = field.exec(text)
       if (!key) continue
+      if (mentionOnly(text, object, field)) {
+        topic = true
+        mention = true
+        continue
+      }
       const owner = object.exec(text)
       if (!owner) {
         const prev = pieces[i-1]?.normalize('NFKC') ?? ''
@@ -307,7 +338,8 @@ function fragment(row, object, field) {
       }
       spans.push(part)
     }
-    if (!matched) uncertain = true
+    if (!matched && (!topic || pieces.some(part => !object.test(part) &&
+      /改为|撤回|异议|作废|更正|质疑|不再|调整为|确定为/u.test(part)))) uncertain = true
   }
   if (spans.length > 1) return { conflict: true }
   if (!paired && !uncertain) {

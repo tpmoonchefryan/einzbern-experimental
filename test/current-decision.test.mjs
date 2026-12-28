@@ -322,3 +322,26 @@ test('standalone addressed notices do not poison neighboring prose in the same r
   const same = entry(1,'',{ decisions:[text, 'minutes:m1#D1 已撤回。'] })
   assert.equal(ask(project([same]),query).reason,'textual_objection')
 })
+
+test('a topic copula and an exact restatement are not competing facts', () => {
+  const prior = entry(1,'object=云港;field=货位;value=铜')
+  const target = { object:'云港', field:'货位' }
+  const sibling = entry(2,'',{ decisions:['霜林的货位为青。',ref(1)+' 云港的货位并未撤回，继续沿用。'] })
+  assert.equal(ask(project([prior,sibling]),{ object:'霜林',field:'货位' }).text,'霜林的货位为青。')
+  for (const text of ['本周讨论议题是云港的货位。','会议主题为云港的货位。','议题是云港的货位，松涛的货位为红。','议程：云港的货位。']) {
+    const topic = entry(2,text)
+    assert.equal(ask(project([topic]),target).reason,'value_unknown')
+    assert.equal(ask(project([prior,topic]),target).value,'铜')
+  }
+  for (const text of [ref(1)+' 云港的货位并未撤回，继续沿用。',ref(1)+' 中的“云港的货位”并未撤回，继续有效。',
+    '云港的货位（'+ref(1)+'）并未撤回，继续沿用。']) {
+    assert.equal(ask(project([prior,entry(2,text)]),target).value,'铜',text)
+  }
+  for (const text of ['议题是云港的货位为蓝。','议题是云港的货位，改为翠。','议题是云港的货位，云港的货位为红。',
+    ref(1)+' 云港的货位已撤回。',ref(1)+' 云港的货位并未撤回，继续沿用，但有异议。',
+    ref(1)+' 云港的货位改为甲，未撤回，继续有效。']) {
+    const result = ask(project([prior,entry(2,text)]),target)
+    assert.equal(result.value,undefined,text)
+    assert.equal(result.text,undefined,text)
+  }
+})
