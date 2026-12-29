@@ -345,3 +345,54 @@ test('a topic copula and an exact restatement are not competing facts', () => {
     assert.equal(result.text,undefined,text)
   }
 })
+
+test('withdrawal record cannot reintroduce its subject through a field lookup', () => {
+  for (const old of [chain[0],entry(1,'东站的柜在南门。')]) {
+    for (const text of ['东站的柜在南门。','东站的柜在南门，从此不再有效。','东站的柜停止使用。']) {
+      const notice = entry(2,'',{ decisions:[text,'东站的售票口在桥头。','西站的柜在北门。'],
+        declarations:{ withdraws:[ref(1)] } })
+      for (const rows of [[old,notice],[notice,old]]) {
+        const gen = project(rows)
+        for (const target of [ref(1),query]) {
+          const result = deliverDecisions(gen,[target])
+          assert.equal(result.results[0].status,'withdrawn',text)
+          assert.equal(result.bytes,0)
+        }
+        assert.equal(ask(gen,{ object:'东站',field:'售票口' }).text,'东站的售票口在桥头。')
+        assert.equal(ask(gen,{ object:'西站',field:'柜' }).text,'西站的柜在北门。')
+        assert.equal(ask(gen,ref(1),{history:true}).status,'historical')
+        assert.ok(ask(gen,query,{asOf:time(1)}).ref)
+        const fresh = project([...rows,entry(3,'东站的柜在北坡。')])
+        assert.equal(ask(fresh,query).text,'东站的柜在北坡。')
+        assert.equal(ask(fresh,ref(1)).status,'withdrawn')
+      }
+    }
+  }
+})
+
+test('a dependent tail cannot be silently dropped to fit the answer', () => {
+  for (const tail of ['，今后不再适用。','，有效至周末。','，现改为南侧。','，后续以公告为准。',
+    '，但已停用。','，自下周启用。','；仅在节日开放。','而后变更为西口。','，交接前另行通知。','，下个月起为北侧。']) {
+    const gen = project([entry(1,'东站的柜在桥头'+tail)])
+    for (const budget of [1,2000]) assert.equal(deliverDecisions(gen,[query],{budget}).bytes,0,tail)
+  }
+  for (const text of ['Birch uses lane 8, until Monday.','Birch uses lane 8 but is now closed.',
+    'Birch uses lane 8, effective next month.','Birch uses lane 8, now lane 4.','Birch uses lane 8 but only on Sundays.']) {
+    assert.equal(deliverDecisions(project([entry(1,text)]),[{object:'Birch',field:'lane'}]).bytes,0,text)
+  }
+  const gen = project([entry(1,'东站的柜在桥头，但现已停止使用，西站的柜在楼上。')])
+  assert.equal(ask(gen,query).text,undefined)
+  assert.equal(ask(gen,{object:'西站',field:'柜'}).text,'西站的柜在楼上。')
+})
+
+test('a separate successor within a withdrawal record retains its native authority', () => {
+  const one = entry(1,'',{ decisions:['object=东站;field=柜;value=C1','object=北站;field=柜;value=D1'] })
+  const update = entry(2,'',{ decisions:['东站的柜为 C1，今后不再适用。','北站的柜在山顶。'],
+    declarations:{ withdraws:[ref(1)],supersedes:[{ decision:'minutes:m1#D2',by:'minutes:m2#D2' }] } })
+  const gen = project([one,update])
+  assert.equal(ask(gen,query).status,'withdrawn')
+  assert.equal(ask(gen,{ object:'北站',field:'柜' }).text,'北站的柜在山顶。')
+  assert.equal(ask(gen,'minutes:m1#D2').reason,'object_mismatch')
+  const before = { ...one, decisions:[one.decisions[0],'北站的柜在山下。'] }
+  assert.equal(ask(project([before,update]),'minutes:m1#D2').ref,'minutes:m2#D2')
+})

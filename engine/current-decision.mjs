@@ -228,6 +228,7 @@ function byObject(view, targets) {
   const requested = new Map(targets.filter(t => !t.ref).map(t => [t.object, []]))
   if (!requested.size) return requested
   requested.prose = []
+  requested.retiredProse = []
   for (const row of view.byRef.values()) {
     if (row.kind !== 'minutes') continue
     const data = businessData(row.text)
@@ -235,6 +236,9 @@ function byObject(view, targets) {
     if (group) group.push({ row, data })
     else if (!data.object && !/^\s*[{[]|(?:^|[;；\n])\s*(?:object|field|value|对象|字段|值)\s*[=:：]/u.test(row.text)) {
       requested.prose.push(row)
+      if (row.relations?.some(edge => edge.type === 'declaredIn') && stateAt(row, view) === 'withdrawn') {
+        requested.retiredProse.push(row)
+      }
     }
   }
   return requested
@@ -250,7 +254,7 @@ function literal(value) {
 // A name and field in different clauses cannot establish ownership. The
 // narrow exception is a directly adjacent field assignment with an explicit
 // possessive subject in the preceding clause and no competing subject.
-const separator = /(?<!\d)[,，]|[,，](?!\d)|、|\b(?:and|but|while|whereas)\b|以及|并且|而且|同时|但是|[且而与和]/giu
+const separator = /(?<!\d)[,，]|[,，](?!\d)|[;；、]|\b(?:and|but|while|whereas)\b|以及|并且|而且|同时|但是|[且而与和]/giu
 const predicate = /(?:是|为|在|设于|位于|[:：=])|\b(?:is|are|uses?|has|have|requires?|serves?|located)\b/iu
 
 function clauses(sentence, object, field) {
@@ -270,7 +274,7 @@ function clauses(sentence, object, field) {
     }
     if (inside(object) || inside(field)) continue
     if (!left.trim() && !/^(?:而|但是|并且|同时|but|while|whereas)$/iu.test(token)) continue
-    if (!/[,，]/u.test(token) && left.trim() &&
+    if (!/[,，;；]|但是|而且|\b(?:but|whereas)\b/iu.test(token) && left.trim() &&
       !predicate.test(next) && !missing.test(next) &&
       !/^[a-z]+\s+\d+\b/iu.test(next)) continue
     if (left.trim()) spans.push(left)
@@ -293,12 +297,34 @@ function mentionOnly(text, object, field) {
 const missing = /无对应|缺少|缺失|空缺|未(?:设置|指定|登记|分配|提供|配置|确定|知|填|记录)|没有|不设|未设|暂无|尚无|无此|不详|不存在|(?:为|是|[:：])\s*无(?:$|[。；])|\b(?:no|none|not|without|missing|unknown|unset|unassigned|unavailable)\b/iu
 const parallel = /分别|各自|\brespectively\b/iu
 
+// Punctuation nominates a boundary, but does not establish that the
+// following words are independent of the assignment. Require a subject
+// and predicate or an adjacent attribute assignment before dropping them.
+function independentTail(part, field) {
+  const text = part.trim().normalize('NFKC').replace(/^(?:但(?:是)?|而|but\b|while\b)\s*/iu, '')
+  if (!text) return true
+  if (/^[\p{L}\p{N}_-]{1,24}的[\p{L}\p{N}_-]{1,20}(?:是|为|在|位于|设在|没有|未设|缺失|暂无|[:=])/u.test(text)) return true
+  if (/^(?:自|从|至|到|仅|限|只|现|今|原|已|在|改|变|调整|后|不|待|将|有效|该|此|其|本|暂|于|若|如|按|当|届|截止|转|并|仍)|^(?:it|this|that|now|only|from|as|until|after|before|effective|valid|then|no|will|was|is|has|expires?)\b/iu.test(text)) return false
+  const assignment = /^([\p{L}\p{N}_-]{1,32}?)\s*(?:位于|设在|是|为|在|[:=])\s*\S/u.exec(text)
+  if (assignment) {
+    const subject = assignment[1]
+    return !/(?:改|变更|调整|换|转|开始|更新|止|定|起|后|前|时|日|月|年|期限|日期|时间)$/u.test(subject) &&
+      (!field.test(subject) || subject.includes('的'))
+  }
+  return /^(?:[\w'-]+\s+){1,6}(?:uses?|is|are|has|have|requires?|serves?)\s+\S|^[a-z]+\s+\d+\b/iu.test(text)
+}
+
+function qualified(text) {
+  return /不再|停止|失效|停用|作废|过期|改为|变更|有效(?:期|至)|仅限|截至|暂缓|取消|\b(?:until|unless|expired|discontinued|effective|no longer)\b/iu.test(text)
+}
+
 function fragment(row, object, field) {
   const spans = []
+  let conditional = false
   let paired = false
   let mention = false
   let uncertain = false
-  for (const sentence of row.text.split(/(?<=[。！？!?;；\n])|(?<=\.)\s+/u)) {
+  for (const sentence of row.text.split(/(?<=[。！？!?\n])|(?<=\.)\s+/u)) {
     const normalized = sentence.normalize('NFKC')
     if (!object.test(normalized) || !field.test(normalized)) continue
     paired = true
@@ -329,6 +355,12 @@ function fragment(row, object, field) {
           !/^\s*(?:[:=]|是|为|在|位于|is\b)/iu.test(text.slice(key[0].length))) continue
       }
       matched = true
+      if (pieces[i+1] && !independentTail(pieces[i+1], field) ||
+        qualified(text.replace(object,'').replace(field,''))) {
+        conditional = true
+        uncertain = true
+        continue
+      }
       if (missing.test(text) || /[?？]/u.test(text) || /无\s*$/u.test(text.slice(0,key.index)) ||
         /^(?:编号|代码|名称|备注|说明|历史|别名)/u.test(text.slice(key.index + key[0].length)) ||
         /(?:备用|备选|历史|旧|前任|原有|上次|曾用)$/u.test(text.slice(0,key.index)) ||
@@ -346,12 +378,20 @@ function fragment(row, object, field) {
     const full = row.text.normalize('NFKC')
     uncertain = object.test(full) && field.test(full)
   }
-  return { text: spans[0], uncertain, mention }
+  return { text: spans[0], uncertain, mention, conditional }
 }
 
 function lookup(view, target, objects) {
   if (target.ref) return follow(view, target)
   if (view.header.history) return failure(target, 'history_requires_ref')
+  // declaredIn points from the retired clause to a record, not a
+  // replacement clause. Invert only for this subject, field and instant.
+  const declarations = new Set()
+  function rememberWithdrawal(row) {
+    for (const edge of row.relations ?? []) {
+      if (edge.type === 'declaredIn') declarations.add(edge.ref)
+    }
+  }
   let active
   let reason = 'not_found'
   for (const { row, data } of objects.get(target.object)) {
@@ -363,6 +403,7 @@ function lookup(view, target, objects) {
     const state = stateAt(row, view)
     if (state === 'future' || state === 'expired' || state === 'superseded') continue
     if (state === 'withdrawn' || state === 'obsolete') {
+      if (state === 'withdrawn') rememberWithdrawal(row)
       if (state === 'withdrawn' || reason === 'not_found') reason = state
       continue
     }
@@ -372,9 +413,19 @@ function lookup(view, target, objects) {
   }
   const object = literal(target.object)
   const field = literal(target.field)
+  // A prose source may itself be withdrawn. Discover it before accepting
+  // live candidates so the traversal order cannot revive its notice.
+  for (const row of objects.retiredProse) {
+    if (target.scope || !applicable(row, target)) continue
+    const hit = fragment(row, object, field)
+    if (hit.text || hit.conditional || hit.conflict) rememberWithdrawal(row)
+  }
   let evidence
+  let conditional
   let uncertain = false
   for (const row of objects.prose) {
+    if (declarations.size && declarations.has(decisionReference(row.ref)?.id) &&
+      !row.relations?.some(edge => edge.type === 'supersedes')) continue
     // Addressed amendments are checked against the exact source in terminal.
     // They are not competing assignments in a different project.
     if (addressedChallenge(row)) continue
@@ -395,13 +446,15 @@ function lookup(view, target, objects) {
       continue
     }
     if (state !== 'valid') return failure(target, state)
-    if (hit.conflict || hit.text && active) {
+    if (hit.conflict || (hit.text || hit.conditional) && active) {
       return { ...failure(target, 'conflict'), evidenceRefs: active ? [active.ref, row.ref] : [row.ref] }
     }
     if (hit.uncertain) {
+      if (hit.conditional) conditional = row
       uncertain = true
       continue
     }
+    if (conditional) return { ...failure(target, 'conflict'), evidenceRefs: [conditional.ref, row.ref] }
     active = row
     evidence = hit.text
   }
